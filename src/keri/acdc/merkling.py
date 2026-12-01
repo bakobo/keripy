@@ -18,10 +18,11 @@ Construction.  The spec as published pins neither leaf definition nor hashing,
 and two implementations that chose differently would compute different roots.
 This module implements the construction first worked in keripy's
 independent-registry bulk-issuance examples.  An earlier revision of
-trustoverip/kswg-acdc-specification#204 proposed it for the spec; #204 has
-since dropped it in favor of the sparse Merkle tree the spec describes, which
-upstream keripy builds as keri.sit's Siter.  This dense tree is therefore
-particular to this fork, and the spec leaves the construction unpinned:
+trustoverip/kswg-acdc-specification#204 proposed it for the spec.  #204 now
+has the issuer anchor the root of the sparse Merkle tree the spec describes,
+and does not pin that tree's construction.  Upstream keripy is building one
+such tree, Siter, in keri.sit on WebOfTrust/keripy main (not yet in this
+fork).  This dense tree is therefore particular to this fork:
 
 - a leaf is the transaction event's SAID (qb64), and a tree commits each leaf
   once;

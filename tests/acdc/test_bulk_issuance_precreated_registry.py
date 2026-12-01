@@ -87,11 +87,13 @@ spec/spec-body.md of trustoverip/kswg-acdc-specification at commit f96ef54 (2026
 "Sync Working ACDC Examples with the keripy reference implementation (#198)"; the
 co-created sibling explains the drift hazard at length. Everything this module does that
 the published text does not pin -- the "k.s" blinding-salt path, the conveyed registry
-list, the dense batch tree's leaf and interior digests, the typed batch seal, the
-disclosure of one event's blind rather than the blinding salt, the mixing and lock-step
-obligations -- is specified in
-trustoverip/kswg-acdc-specification#204, which should land at the same time as this
-example.
+list, the disclosure of one event's blind rather than the blinding salt, the mixing and
+lock-step obligations -- is specified in trustoverip/kswg-acdc-specification#204, which
+should land at the same time as this example. Two things here are NOT in #204: the dense
+batch tree's leaf and interior digests, and its typed seal YBMTRCAA. An earlier revision
+of #204 pinned them; it now has the Issuer anchor the spec's sparse Merkle tree and
+leaves that tree's construction unpinned, so both are this fork's own
+(keri.acdc.merkling).
 
 A note on altitude. Like the sibling examples, this one models the credential graph, the
 bulk derivation, the registries and the batch anchors at the data-structure level, built
@@ -1772,8 +1774,9 @@ def test_precreg_disclosure_gating_and_revocation_JSON():
                             sealer=bulk.sealer) is None
     # ...and a BARE Merkle-root seal is refused rather than assumed. A Validator holding a
     # root digest alone cannot tell a dense batch tree from the amalgamated sparse tree
-    # spec L2918 describes, so #204 has the Issuer type the anchor, and the type
-    # (YBMTRCAA) names the dense construction itself. An untyped anchor is refused, so a
+    # spec L2918 describes, so #204 has the Issuer type the anchor. The type here,
+    # YBMTRCAA, is this fork's name for the dense construction; #204 names no type. An
+    # untyped anchor is refused, so a
     # Validator never silently supplies a construction the Issuer never named.
     bareSealer = Sealer(crew=SealRoot(rd=bulk.tree.root))
     assert _verify_issuance(bulk.ageCopies[k], reg=pool.regs[i],

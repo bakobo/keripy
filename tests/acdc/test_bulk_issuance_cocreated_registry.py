@@ -113,9 +113,9 @@ event's SAID (spec L2922 describes the tree as holding "all the event SAIDs from
 transaction events across the Issuer's Registries") and uses RFC-6962 domain separation
 (0x00 leaf, 0x01 interior) over qb64 TEXT concatenation with Blake3-256 -- the same
 concatenation domain #200 pinned for b_k. An earlier revision of #204 proposed pinning
-this construction for the batch tree; #204 has since dropped it in favor of the spec's
-sparse Merkle tree (upstream keripy's keri.sit), so the batch construction is unpinned
-and the tree here is this fork's own (keri.acdc.merkling). Two implementations that
+this construction for the batch tree. #204 now has the Issuer anchor the spec's sparse
+Merkle tree and does not pin that tree's construction (upstream keripy is building one,
+Siter, in keri.sit), so the tree here is this fork's own (keri.acdc.merkling). Two implementations that
 chose differently would compute different roots and fail to cross-verify, so the gap
 remains interop-blocking until the spec pins a construction.
 
