@@ -16,9 +16,12 @@ nothing about any other leaf.
 
 Construction.  The spec as published pins neither leaf definition nor hashing,
 and two implementations that chose differently would compute different roots.
-This module implements the construction proposed in
-trustoverip/kswg-acdc-specification#204 and first worked in keripy's
-independent-registry bulk-issuance examples:
+This module implements the construction first worked in keripy's
+independent-registry bulk-issuance examples.  An earlier revision of
+trustoverip/kswg-acdc-specification#204 proposed it for the spec; #204 has
+since dropped it in favor of the sparse Merkle tree the spec describes, which
+upstream keripy builds as keri.sit's Siter.  This dense tree is therefore
+particular to this fork, and the spec leaves the construction unpinned:
 
 - a leaf is the transaction event's SAID (qb64), and a tree commits each leaf
   once;
@@ -35,7 +38,7 @@ which one it is.  So the issuer declares it: a batch root is sealed only as
 a KERI typed seal {t, d} whose t is BATCH_TREE_TYPE, "YBMTRCAA", seal type
 BMTR (batch Merkle tree root) at version 2.0, in the Tag7 form the KERI spec
 gives typed seals (its own example is YCSMTCAA).  BMTR is coined here and is
-to be proposed for registration in kswg-acdc-specification#204.  The
+registered nowhere, so a verifier outside this fork will not recognize it.  The
 untyped KERI Merkle root seal {rd} is not read as a batch root, because it
 declares no construction and reading it as this one would be a guess.
 

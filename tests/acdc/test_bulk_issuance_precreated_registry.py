@@ -255,7 +255,8 @@ class _BulkNonces:
 # typed seal's `t` as a Tag7 'Y' primitive, a 4-character seal type plus a 3-character
 # version (its own example is YCSMTCAA). The dense batch tree's type is
 # keri.acdc.merkling.BATCH_TREE_TYPE, "YBMTRCAA": seal type BMTR (batch Merkle tree
-# root), version 2.0, coined in keripy and to be proposed for registration in #204. An
+# root), version 2.0, coined in this fork and registered nowhere: #204 no longer pins a
+# dense tree, deferring to the spec's sparse one (see keri.acdc.merkling). An
 # earlier revision used the ACDC v2 message version tag as `t`, which is not a seal type
 # at all and could not tell a dense tree from a sparse one. A sparse-tree Issuer now
 # emits a different `t`, and an untyped anchor is REFUSED rather than read as a
