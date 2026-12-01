@@ -4,8 +4,8 @@ tests.acdc.test_merkling module
 
 The batch Merkle tree that commits many registry (TEL) transaction events under
 ONE root seal in an issuer's KEL (ACDC spec 15.4, "Independent Registry
-Transaction Event Seals Using Merkle Tree Roots"; construction as proposed in
-trustoverip/kswg-acdc-specification#204).
+Transaction Event Seals Using Merkle Tree Roots").  The construction is this
+fork's own; keri.acdc.merkling says why the spec does not pin it.
 
 These tests pin the construction byte for byte, because two implementations
 that build the tree differently compute different roots and cannot

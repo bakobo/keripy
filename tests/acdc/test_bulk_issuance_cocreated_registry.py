@@ -112,10 +112,12 @@ leaf definition or its hashing: this module takes the leaf to be the transaction
 event's SAID (spec L2922 describes the tree as holding "all the event SAIDs from all
 transaction events across the Issuer's Registries") and uses RFC-6962 domain separation
 (0x00 leaf, 0x01 interior) over qb64 TEXT concatenation with Blake3-256 -- the same
-concatenation domain #200 pinned for b_k, and what #204 now pins for the batch tree.
-Two implementations that chose differently would compute different roots and fail to
-cross-verify, so these are interop-blocking and belong in the spec, not here. This
-module and #204 should therefore land together.
+concatenation domain #200 pinned for b_k. An earlier revision of #204 proposed pinning
+this construction for the batch tree. #204 now has the Issuer anchor the spec's sparse
+Merkle tree and does not pin that tree's construction (upstream keripy is building one,
+Siter, in keri.sit), so the tree here is this fork's own (keri.acdc.merkling). Two implementations that
+chose differently would compute different roots and fail to cross-verify, so the gap
+remains interop-blocking until the spec pins a construction.
 
 WHERE THE L-NUMBERS POINT. Every "spec L####" in this module is a line number in
 spec/spec-body.md of trustoverip/kswg-acdc-specification at commit f96ef54 (2026-07-27),
