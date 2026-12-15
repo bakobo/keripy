@@ -73,9 +73,9 @@ setup(
                         'lmdb==2.3.0',
                         'pysodium==0.7.18',
                         'blake3==1.0.9',
-                        'msgpack==1.2.2',
+                        'msgpack==1.2.4',
                         'cbor2==6.1.4',
-                        'multidict==6.8.0',
+                        'multidict==6.9.1',
                         'ordered-set==4.1.0',
                         # hio before ioflo/hio#162 leaks its mkdtemp root on every temp Filer
                         # whose path is a directory: Filer._clearPath removes only the tail of
@@ -98,10 +98,10 @@ setup(
                         'PrettyTable==3.18.0',
                         'http_sfv==0.9.9',
                         'cryptography==50.0.1',
-                        'semver==3.0.4',
+                        'semver==3.2.1',
                         'qrcode==8.2',
                         'sortedcontainers==2.4.0',
-                        'setuptools==84.0.0',
+                        'setuptools==84.2.1',
                         'wheel==0.48.0',
     ],
     extras_require={
