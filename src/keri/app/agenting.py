@@ -14,6 +14,7 @@ from hio.help import decking, Hict, ogler
 from socket import gaierror
 
 from .httping import (Clienter, streamCESRRequests, checkUrl, checkHost, boundedResponseBody,
+                      AddressGuardedTcpClient,
                       RedirectGuardedClient, CESR_DESTINATION_HEADER)
 
 from ..kering import (Schemes, Roles, ValidationError,
@@ -738,7 +739,7 @@ class TCPMessenger(doing.DoDoer):
         if up.scheme != Schemes.tcp:
             raise ValueError(f"invalid scheme {up.scheme} for TcpWitnesser")
 
-        client = clienting.Client(host=up.hostname, port=up.port)
+        client = AddressGuardedTcpClient(host=up.hostname, port=up.port)
         self.parser = parsing.Parser(ims=client.rxbs,
                                      framed=True,
                                      kvy=self.kevery,
@@ -815,7 +816,7 @@ class TCPStreamMessenger(doing.DoDoer):
         if up.scheme != Schemes.tcp:
             raise ValueError(f"invalid scheme {up.scheme} for TcpWitnesser")
 
-        client = clienting.Client(host=up.hostname, port=up.port)
+        client = AddressGuardedTcpClient(host=up.hostname, port=up.port)
         self.parser = parsing.Parser(ims=client.rxbs,
                                      framed=True,
                                      kvy=self.kevery,

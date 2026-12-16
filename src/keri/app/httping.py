@@ -13,7 +13,7 @@ from urllib import parse
 
 import falcon
 from hio.base import doing
-from hio.core import http
+from hio.core import http, tcp
 from hio.help import Hict, ogler
 
 from ..kering import (ShortageError, ExtractionError,
@@ -206,6 +206,69 @@ def checkHost(host, port=None, *, blockPrivate=None, url=None):
                                   f"(address policy).{where}")
 
 
+def checkConnectAddress(ha, *, blockPrivate=None):
+    """The address policy, applied to the address a socket is about to connect to.
+
+    checkHost resolves a hostname to decide whether it may be reached, and hio then
+    resolves the same name again, separately, when it builds the connection
+    (coring.normalizeHost in tcp.Client and in http.Client, and again on each
+    redirect). A name whose DNS answer changes between those lookups (DNS
+    rebinding) passes the check with a public address and connects to a blocked
+    one. hio's tcp.Client.accept hands .ha straight to socket.connect_ex, and by
+    then .ha holds the literal address hio resolved, so checking that literal
+    checks the address the connection actually uses, with no lookup in between.
+
+    Parameters:
+        ha (tuple): a hio connector's .ha, (host, port) or the 4-tuple IPv6 form.
+        blockPrivate (bool|None): as for checkHost.
+
+    Raises:
+        kering.ValidationError: if the host in ha is a blocked address, or is not
+            an IP literal, since connect_ex would then resolve it once more.
+    """
+    if blockPrivate is None:
+        blockPrivate = BLOCK_PRIVATE_ADDRESSES
+    host = ha[0]
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        raise ValidationError(f"Connect address {host!r} is not an IP literal, so it "
+                              f"cannot be checked before connecting (address policy).")
+    if _addressBlocked(ip, blockPrivate):
+        raise ValidationError(f"Connect address {host} is a blocked non-public "
+                              f"address; refusing to connect (address policy).")
+
+
+class AddressGuardedTcpClient(tcp.Client):
+    """hio TCP client that applies the address policy to the address it connects to.
+
+    checkHost before construction catches an ordinary blocked host early, where the
+    caller sees it. This catches the one checkHost cannot: a name that resolved to
+    an allowed address for the check and to a blocked one when hio resolved it
+    again (see checkConnectAddress). A refused connection behaves like an
+    unreachable host: accept keeps returning False, and .blocked is True.
+    """
+
+    def __init__(self, *args, blockPrivate=None, **kwa):
+        self._blockPrivate = blockPrivate
+        self.blocked = False
+        super(AddressGuardedTcpClient, self).__init__(*args, **kwa)
+
+    def accept(self):
+        """Check the connect address, then delegate to hio's accept."""
+        if self.blocked:
+            return False
+        try:
+            checkConnectAddress(self.ha, blockPrivate=self._blockPrivate)
+        except ValidationError as e:
+            self.blocked = True
+            logger.error(f"refusing to connect to {self.hostname!r}: {e}")
+            if self.cs:
+                self.close()
+            return False
+        return super(AddressGuardedTcpClient, self).accept()
+
+
 #: Default maximum number of HTTP redirects keripy will follow. redirectable=False
 #: (a zero budget) breaks endpoints behind an http->https ingress (k8s 301/308);
 #: a small budget with per-hop revalidation keeps those working without letting a
@@ -229,6 +292,7 @@ class RedirectGuardedClient(http.clienting.Client):
     def __init__(self, *args, maxRedirects=MAX_REDIRECTS, blockPrivate=None, **kwa):
         self.maxRedirects = maxRedirects
         self._blockPrivate = blockPrivate
+        self.blocked = False
         kwa.setdefault("redirectable", True)
         super(RedirectGuardedClient, self).__init__(*args, **kwa)
 
@@ -277,6 +341,30 @@ class RedirectGuardedClient(http.clienting.Client):
                 self.respondent.redirected = False
             return
         return super(RedirectGuardedClient, self).redirect()
+
+    def service(self):
+        """Check the connector's address before hio connects it.
+
+        hio connects lazily, from service, to the address it resolved itself when
+        the connector was built; a redirect builds a new connector the same way.
+        Checking connector.ha here, whenever the connector is not yet connected,
+        covers the first connection, a reconnect and every redirect hop, and
+        closes the gap a DNS-rebinding name opens between checkUrl's lookup and
+        hio's (see checkConnectAddress). A refused connection behaves like an
+        unreachable host: nothing is sent, and .blocked is True.
+        """
+        if not self.connector.connected:
+            if self.blocked:
+                return
+            try:
+                checkConnectAddress(self.connector.ha, blockPrivate=self._blockPrivate)
+            except ValidationError as e:
+                self.blocked = True
+                logger.error(f"refusing to connect to {self.connector.hostname!r}: {e}")
+                if self.connector.cs:
+                    self.connector.close()
+                return
+        return super(RedirectGuardedClient, self).service()
 
 
 class SignatureValidationComponent(object):
