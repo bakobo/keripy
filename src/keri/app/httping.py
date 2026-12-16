@@ -116,6 +116,50 @@ def checkUrl(url, *, blockPrivate=None):
     return purl
 
 
+_Digits = {8: set("01234567"), 10: set("0123456789"),
+           16: set("0123456789abcdefABCDEF")}
+
+
+def _legacyIPv4(host):
+    """Return the IPv4Address an inet_aton-style host spells, or None.
+
+    inet_aton accepts one to four dot-separated parts, each decimal, 0x-prefixed
+    hex or 0-prefixed octal, with the last part filling the remaining bytes:
+    2852039166, 0xA9FEA9FE and 0251.0376.0251.0376 all spell 169.254.169.254.
+    glibc's resolver expands these and Windows' does not, so without this the
+    address policy blocked them on Linux and passed them as unresolvable hostnames
+    on Windows. Parsing them here makes the verdict the same on every platform.
+
+    Parameters:
+        host (str): hostname that ipaddress.ip_address has already refused.
+
+    Returns:
+        ipaddress.IPv4Address | None: the address, or None if host is not one of
+            these forms.
+    """
+    parts = host.split(".")
+    if not 1 <= len(parts) <= 4:
+        return None
+    values = []
+    for part in parts:
+        if part[:2] in ("0x", "0X"):
+            digits, base = part[2:], 16
+        elif len(part) > 1 and part[0] == "0":
+            digits, base = part[1:], 8
+        else:
+            digits, base = part, 10
+        if not digits or not set(digits) <= _Digits[base]:  # int() would take "_", "+"
+            return None
+        values.append(int(digits, base))
+    last = values.pop()
+    if any(v > 0xFF for v in values) or last >= 1 << (8 * (4 - len(values))):
+        return None
+    value = last
+    for i, v in enumerate(values):
+        value |= v << (8 * (3 - i))
+    return ipaddress.IPv4Address(value)
+
+
 def checkHost(host, port=None, *, blockPrivate=None, url=None):
     """The address half of the address policy, with no opinion about scheme.
 
@@ -145,7 +189,7 @@ def checkHost(host, port=None, *, blockPrivate=None, url=None):
     try:  # literal IP address?
         ip = ipaddress.ip_address(host)
     except ValueError:
-        ip = None
+        ip = _legacyIPv4(host)  # or one spelled in inet_aton's other forms
 
     if ip is not None:
         if _addressBlocked(ip, blockPrivate):

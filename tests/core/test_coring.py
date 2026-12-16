@@ -3,6 +3,7 @@
 tests.core.test_coring module
 
 """
+import datetime
 from dataclasses import dataclass, asdict, astuple
 import hashlib
 import json
@@ -26,14 +27,15 @@ from keri.kering import (EmptyMaterialError, RawMaterialError, ShortageError,
                          InvalidSoftError, InvalidCodeError, Version, Vrsn_1_0, Vrsn_2_0,
                          Protocols, Ilks, TraitDex, Kinds, versify)
 
-from keri.help import sceil, intToB64, codeB64ToB2, DTS_BASE_0, DTS_BASE_1
+from keri.help import sceil, intToB64, codeB64ToB2, DTS_BASE_0, DTS_BASE_1, Reld
 
 from keri.core import (Saids, Tholder, Seqner, NumDex, Number, Decimer, DecDex,
                        Dater, Bexter, Texter, TagDex, Tagger, Ilker, Traitor,
-                       Labeler, LabelDex, Verser, Versage, Sizage, MtrDex, Matter,
-                       Verfer, Cigar, Saider, DigDex, Diger, Prefixer, PreDex,
+                       Labeler, LabelDex, Truther, Verser, Versage,
+                       Sizage, MtrDex, Matter, Verfer, Cigar, Saider,
+                       DigDex, Diger, Prefixer, PreDex, Pather,
                        Noncer, NonceDex, MapDom, IceMapDom, SmallVrzDex,
-                       LargeVrzDex, Pather, dumps, loads)
+                       LargeVrzDex, dumps, loads)
 
 
 def test_icemapdom():
@@ -200,7 +202,7 @@ def test_matter_class():
         'SHA3_256': 'H',
         'SHA2_256': 'I',
         'ECDSA_256k1_Seed': 'J',
-        'Ed448_Seed': 'K',
+        'X448_Seed': 'K',
         'X448': 'L',
         'Short': 'M',
         'Big': 'N',
@@ -233,6 +235,11 @@ def test_matter_class():
         'Tag6': '0M',
         'Tag9': '0N',
         'Tag10': '0O',
+        'ECDSA_384r1N': '0P',
+        'ECDSA_384r1': '0Q',
+        'ECDSA_521r1N': '0R',
+        'ECDSA_521r1': '0S',
+        'LegalDate': '0T',
         'ECDSA_256k1N': '1AAA',
         'ECDSA_256k1': '1AAB',
         'Ed448N': '1AAC',
@@ -249,10 +256,27 @@ def test_matter_class():
         'Tag8': '1AAN',
         'Escape': '1AAO',
         'Empty': '1AAP',
+        'Ed448_Seed': '1AAQ',
+        'ECDSA_384r1_Seed': '1AAR',
+        'ECDSA_384r1_Sig': '1AAS',
+        'ECDSA_521r1_Seed': '1AAT',
+        'ECDSA_521r1_Sig': '1AAU',
+        'MLDSA_65_Sig': '1AAV',
+        'MLDSA_87N': '1AAW',
+        'MLDSA_87': '1AAX',
         'TBD0S': '1__-',
         'TBD0': '1___',
+        'MLDSA_44_Seed': '2AAA',
+        'MLDSA_44_Sig': '2AAB',
+        'MLDSA_65_Seed': '2AAC',
+        'MLDSA_65N': '2AAD',
+        'MLDSA_65': '2AAE',
+        'MLDSA_87_Seed': '2AAF',
         'TBD1S': '2__-',
         'TBD1': '2___',
+        'MLDSA_44N': '3AAA',
+        'MLDSA_44': '3AAB',
+        'MLDSA_87_Sig': '3AAC',
         'TBD2S': '3__-',
         'TBD2': '3___',
         'StrB64_L0': '4A',
@@ -311,7 +335,7 @@ def test_matter_class():
         'H': 'SHA3_256',
         'I': 'SHA2_256',
         'J': 'ECDSA_256k1_Seed',
-        'K': 'Ed448_Seed',
+        'K': 'X448_Seed',
         'L': 'X448',
         'M': 'Short',
         'N': 'Big',
@@ -344,6 +368,11 @@ def test_matter_class():
         '0M': 'Tag6',
         '0N': 'Tag9',
         '0O': 'Tag10',
+        '0P': 'ECDSA_384r1N',
+        '0Q': 'ECDSA_384r1',
+        '0R': 'ECDSA_521r1N',
+        '0S': 'ECDSA_521r1',
+        '0T': 'LegalDate',
         '1AAA': 'ECDSA_256k1N',
         '1AAB': 'ECDSA_256k1',
         '1AAC': 'Ed448N',
@@ -360,10 +389,27 @@ def test_matter_class():
         '1AAN': 'Tag8',
         '1AAO': 'Escape',
         '1AAP': 'Empty',
+        '1AAQ': 'Ed448_Seed',
+        '1AAR': 'ECDSA_384r1_Seed',
+        '1AAS': 'ECDSA_384r1_Sig',
+        '1AAT': 'ECDSA_521r1_Seed',
+        '1AAU': 'ECDSA_521r1_Sig',
+        '1AAV': 'MLDSA_65_Sig',
+        '1AAW': 'MLDSA_87N',
+        '1AAX': 'MLDSA_87',
         '1__-': 'TBD0S',
         '1___': 'TBD0',
+        '2AAA': 'MLDSA_44_Seed',
+        '2AAB': 'MLDSA_44_Sig',
+        '2AAC': 'MLDSA_65_Seed',
+        '2AAD': 'MLDSA_65N',
+        '2AAE': 'MLDSA_65',
+        '2AAF': 'MLDSA_87_Seed',
         '2__-': 'TBD1S',
         '2___': 'TBD1',
+        '3AAA': 'MLDSA_44N',
+        '3AAB': 'MLDSA_44',
+        '3AAC': 'MLDSA_87_Sig',
         '3__-': 'TBD2S',
         '3___': 'TBD2',
         '4A': 'StrB64_L0',
@@ -469,6 +515,11 @@ def test_matter_class():
         '0M': Sizage(hs=2, ss=6, xs=0, fs=8, ls=0),
         '0N': Sizage(hs=2, ss=10, xs=1, fs=12, ls=0),
         '0O': Sizage(hs=2, ss=10, xs=0, fs=12, ls=0),
+        '0P': Sizage(hs=2, ss=0, xs=0, fs=68, ls=0),
+        '0Q': Sizage(hs=2, ss=0, xs=0, fs=68, ls=0),
+        '0R': Sizage(hs=2, ss=0, xs=0, fs=92, ls=0),
+        '0S': Sizage(hs=2, ss=0, xs=0, fs=92, ls=0),
+        '0T': Sizage(hs=2, ss=10, xs=0, fs=12, ls=0),
         '1AAA': Sizage(hs=4, ss=0, xs=0, fs=48, ls=0),
         '1AAB': Sizage(hs=4, ss=0, xs=0, fs=48, ls=0),
         '1AAC': Sizage(hs=4, ss=0, xs=0, fs=80, ls=0),
@@ -485,10 +536,27 @@ def test_matter_class():
         '1AAN': Sizage(hs=4, ss=8, xs=0, fs=12, ls=0),
         '1AAO': Sizage(hs=4, ss=0, xs=0, fs=4, ls=0),
         '1AAP': Sizage(hs=4, ss=0, xs=0, fs=4, ls=0),
+        '1AAQ': Sizage(hs=4, ss=0, xs=0, fs=80, ls=0),
+        '1AAR': Sizage(hs=4, ss=0, xs=0, fs=68, ls=0),
+        '1AAS': Sizage(hs=4, ss=0, xs=0, fs=132, ls=0),
+        '1AAT': Sizage(hs=4, ss=0, xs=0, fs=92, ls=0),
+        '1AAU': Sizage(hs=4, ss=0, xs=0, fs=180, ls=0),
+        '1AAV': Sizage(hs=4, ss=0, xs=0, fs=4416, ls=0),
+        '1AAW': Sizage(hs=4, ss=0, xs=0, fs=3460, ls=0),
+        '1AAX': Sizage(hs=4, ss=0, xs=0, fs=3460, ls=0),
         '1__-': Sizage(hs=4, ss=2, xs=0, fs=12, ls=0),
         '1___': Sizage(hs=4, ss=0, xs=0, fs=8, ls=0),
+        '2AAA': Sizage(hs=4, ss=0, xs=0, fs=48, ls=1),
+        '2AAB': Sizage(hs=4, ss=0, xs=0, fs=3232, ls=1),
+        '2AAC': Sizage(hs=4, ss=0, xs=0, fs=48, ls=1),
+        '2AAD': Sizage(hs=4, ss=0, xs=0, fs=2608, ls=1),
+        '2AAE': Sizage(hs=4, ss=0, xs=0, fs=2608, ls=1),
+        '2AAF': Sizage(hs=4, ss=0, xs=0, fs=48, ls=1),
         '2__-': Sizage(hs=4, ss=2, xs=1, fs=12, ls=1),
         '2___': Sizage(hs=4, ss=0, xs=0, fs=8, ls=1),
+        '3AAA': Sizage(hs=4, ss=0, xs=0, fs=1756, ls=2),
+        '3AAB': Sizage(hs=4, ss=0, xs=0, fs=1756, ls=2),
+        '3AAC': Sizage(hs=4, ss=0, xs=0, fs=6176, ls=2),
         '3__-': Sizage(hs=4, ss=2, xs=0, fs=12, ls=2),
         '3___': Sizage(hs=4, ss=0, xs=0, fs=8, ls=2),
         '4A': Sizage(hs=2, ss=2, xs=0, fs=None, ls=0),
@@ -3897,7 +3965,8 @@ def test_dater():
     """
     Test Dater date time subclass of Matter
     """
-    dater = Dater()  # defaults to now
+    # test datetime stamps
+    dater = Dater()  # defaults to now as datetime stampe
     assert dater.code == MtrDex.DateTime
     assert len(dater.raw) == 24
     assert len(dater.qb64) == 36
@@ -4004,6 +4073,60 @@ def test_dater():
 
     assert dater1.datetime < dater2.datetime
     assert dater4.datetime > dater3.datetime
+
+    # Test Legal "Statutory" dates
+    dater = Dater(code=MtrDex.LegalDate)  # default is today
+    assert dater.ld == datetime.date.today().isoformat()
+
+    date0 = "2026-12-01"
+    dater = Dater(ld=date0)
+    assert dater.ld == date0
+    assert dater.ldb == date0.encode()
+    assert dater.date == datetime.date(2026, 12, 1)
+    assert dater.qb64 == '0T2026-12-01'
+    assert dater.qb2 == b'\xd1=\xb4\xdb\xaf\xb5\xdb\xed5'
+    assert dater.dts == '2026-12-01T00:00:00.000000+00:00'
+    assert dater.datetime == datetime.datetime(2026, 12, 1, 0, 0, tzinfo=datetime.timezone.utc)
+
+    date1 = "__20261201"
+    dateical1 = "20261201"
+
+    dater = Dater(ld=date1)
+    assert dater.ld == dateical1
+    assert dater.ldb == dateical1.encode()
+    assert dater.date == datetime.date(2026, 12, 1)
+    assert dater.qb64 == '0T__20261201'
+    assert dater.qb2 == b'\xd1?\xff\xdbM\xba\xd7m5'
+    assert dater.dts == '2026-12-01T00:00:00.000000+00:00'
+    assert dater.datetime == datetime.datetime(2026, 12, 1, 0, 0, tzinfo=datetime.timezone.utc)
+
+    dater = Dater(ld=dateical1)
+    assert dater.ld == dateical1
+    assert dater.ldb == dateical1.encode()
+    assert dater.date == datetime.date(2026, 12, 1)
+    assert dater.qb64 == '0T__20261201'
+    assert dater.qb2 == b'\xd1?\xff\xdbM\xba\xd7m5'
+    assert dater.dts == '2026-12-01T00:00:00.000000+00:00'
+    assert dater.datetime == datetime.datetime(2026, 12, 1, 0, 0, tzinfo=datetime.timezone.utc)
+
+    # Test mixed mode  dts to ld and ld to dts
+    dtsld = '2026-12-01T00:00:00.000000+00:00'  # zero time datetime
+
+    dater = Dater(dts=dtsld)
+    assert dater.code == MtrDex.DateTime
+    assert dater.dts == dtsld
+    assert dater.datetime == datetime.datetime(2026, 12, 1, 0, 0, tzinfo=datetime.timezone.utc)
+    assert dater.qb64 == '1AAG2026-12-01T00c00c00d000000p00c00'
+    assert dater.ld == date0
+    assert dater.date == datetime.date(2026, 12, 1)
+
+    dater = Dater(dts=dts1)  # non zero time datetime
+    assert dater.dts == dts1
+    assert dater.datetime == datetime.datetime(2020, 8, 22, 17, 50, 9, 988921, tzinfo=datetime.timezone.utc)
+    assert dater.qb64 == '1AAG2020-08-22T17c50c09d988921p00c00'
+    assert dater.ld == '2020-08-22'
+    assert dater.date == datetime.date(2020, 8, 22)
+
 
     """ Done Test """
 
@@ -4169,6 +4292,10 @@ def test_ilker():
     with pytest.raises(InvalidSoftError):
         ilker = Ilker(ilk='bad')
 
+    # test not strict condition
+    ilker = Ilker(ilk='bad', strict=False)
+    assert ilker.ilk == 'bad'
+
     # ignores code
     ilker = Ilker(ilk=ilk, code=MtrDex.Tag4)
     assert ilker.code == ilker.hard == code
@@ -4280,6 +4407,104 @@ def test_traitor():
         traitor = Traitor(soft='bady', code=MtrDex.Tag4)
 
     """ Done Test"""
+
+
+def test_truther():
+    """
+    Test Truther boolean primitive subclass of Matter
+    """
+    # Test TagCodex PadTagCodex and associated Sizes to be valid specials
+
+    with pytest.raises(EmptyMaterialError):
+        truther = Truther()  # defaults
+
+    yes = MtrDex.Yes
+    no = MtrDex.No
+    yesqb2 = b'\xd4\x00\x0c'
+    noqb2 = b'\xd4\x00\x0b'
+    raw = b""
+
+    truther = Truther(truth=True)  # defaults
+    assert truther.code == yes
+    assert truther.raw == raw
+    assert truther.qb64 == yes
+    assert truther.qb2 == yesqb2
+    assert truther.truth
+    assert truther.yn == 'y'
+
+    truther = Truther(truth=False)  # defaults
+    assert truther.code == no
+    assert truther.raw == raw
+    assert truther.qb64 == no
+    assert truther.qb2 == noqb2
+    assert not truther.truth
+    assert truther.yn == 'n'
+
+    truther = Truther(truth=yes)  # defaults
+    assert truther.code == yes
+    assert truther.raw == raw
+    assert truther.qb64 == yes
+    assert truther.qb2 == yesqb2
+    assert truther.truth
+    assert truther.yn == 'y'
+
+    truther = Truther(truth=no)  # defaults
+    assert truther.code == no
+    assert truther.raw == raw
+    assert truther.qb64 == no
+    assert truther.qb2 == noqb2
+    assert not truther.truth
+    assert truther.yn == 'n'
+
+    truther = Truther(qb64=yes)  # defaults
+    assert truther.code == yes
+    assert truther.raw == raw
+    assert truther.qb64 == yes
+    assert truther.qb2 == yesqb2
+    assert truther.truth
+    assert truther.yn == 'y'
+
+    truther = Truther(qb64=no)  # defaults
+    assert truther.code == no
+    assert truther.raw == raw
+    assert truther.qb64 == no
+    assert truther.qb2 == noqb2
+    assert not truther.truth
+    assert truther.yn == 'n'
+
+    truther = Truther(qb2=yesqb2)  # defaults
+    assert truther.code == yes
+    assert truther.raw == raw
+    assert truther.qb64 == yes
+    assert truther.qb2 == yesqb2
+    assert truther.truth
+    assert truther.yn == 'y'
+
+    truther = Truther(qb2=noqb2)  # defaults
+    assert truther.code == no
+    assert truther.raw == raw
+    assert truther.qb64 == no
+    assert truther.qb2 == noqb2
+    assert not truther.truth
+    assert truther.yn == 'n'
+
+    truther = Truther(raw=raw, code=yes)  # defaults
+    assert truther.code == yes
+    assert truther.raw == raw
+    assert truther.qb64 == yes
+    assert truther.qb2 == yesqb2
+    assert truther.truth
+    assert truther.yn == 'y'
+
+    truther = Truther(raw=raw, code=no)  # defaults
+    assert truther.code == no
+    assert truther.raw == raw
+    assert truther.qb64 == no
+    assert truther.qb2 == noqb2
+    assert not truther.truth
+    assert truther.yn == 'n'
+
+    """ Done Test """
 
 
 def test_verser():
@@ -6024,6 +6249,36 @@ def test_diger():
     assert diger.verify(ser=ser)
     assert not diger.verify(ser=ser + b'ABCDEF')
 
+    assert diger.num == 79934255688530727098852804500393089505535828727415781789409630334812377050033
+    assert diger.numh == 'b0b92f7881543efb77f3186d8186094420a90063bb5a38c7551dfb3dac2febb1'
+
+    num = 2 ** 255
+    assert num.to_bytes(length=32) == (b'\x80\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
+                                      b'\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00')
+    assert f"{num:0256b}"[:8] == '10000000'
+    assert Diger._rawSize(code=DigDex.Blake3_256) == 32
+    diger = Diger(num=num)  # create digest directly as num converted to bytes
+    assert diger.num == num
+    assert diger.numh == '8000000000000000000000000000000000000000000000000000000000000000'
+
+    num = 0
+    assert num.to_bytes(length=32) == (b'\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
+                                      b'\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00')
+    assert f"{num:0256b}"[:8] == '00000000'
+    assert Diger._rawSize(code=DigDex.Blake3_256) == 32
+    diger = Diger(num=num)  # create digest directly as num converted to bytes
+    assert diger.num == num
+    assert diger.numh == '0'
+
+    num = 1
+    assert num.to_bytes(length=32) == (b'\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
+                                      b'\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01')
+    assert f"{num:0256b}"[-8:] == '00000001'
+    assert Diger._rawSize(code=DigDex.Blake3_256) == 32
+    diger = Diger(num=num)  # create digest directly as num converted to bytes
+    assert diger.num == num
+    assert diger.numh == '1'
+
     diger = Diger(raw=dig, code=MtrDex.Blake3_256)
     assert diger.code == MtrDex.Blake3_256
     assert len(diger.raw) == Matter._rawSize(diger.code)
@@ -6420,14 +6675,24 @@ def test_prefixer():
         'Blake2b_512': '0E',
         'SHA3_512': '0F',
         'SHA2_512': '0G',
+        'ECDSA_384r1N': '0P',
+        'ECDSA_384r1': '0Q',
+        'ECDSA_521r1N': '0R',
+        'ECDSA_521r1': '0S',
         'ECDSA_256k1N': '1AAA',
         'ECDSA_256k1': '1AAB',
         'Ed448N': '1AAC',
         'Ed448': '1AAD',
-        'Ed448_Sig': '1AAE',
         'ECDSA_256r1N': '1AAI',
-        'ECDSA_256r1': '1AAJ'
+        'ECDSA_256r1': '1AAJ',
+        'MLDSA_87N': '1AAW',
+        'MLDSA_87': '1AAX',
+        'MLDSA_65N': '2AAD',
+        'MLDSA_65': '2AAE',
+        'MLDSA_44N': '3AAA',
+        'MLDSA_44': '3AAB'
     }
+
 
     preN = 'BKxy2sgzfplyr-tgwIxS19f2OchFHtLwPWD3v4oYimBx'
     # 'BrHLayDN-mXKv62DAjFLX1_Y5yEUe0vA9YPe_ihiKYHE'
@@ -7361,6 +7626,7 @@ if __name__ == "__main__":
     test_tagger()
     test_ilker()
     test_traitor()
+    test_truther()
     test_verser()
     test_diger()
     test_noncer()

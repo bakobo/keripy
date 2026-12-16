@@ -6,22 +6,32 @@ IPEx protocol service support (Issuance and Presentation Exchange)
 
 """
 
-from collections import deque, namedtuple
+from collections import namedtuple
 from collections.abc import Mapping
 from copy import deepcopy
+from datetime import timedelta
 
 from hio.help import ogler
 
 from .. import Kinds, Protocols
-from ..kering import (Colds, DuplicitousRegistryError, Ilks, MisanchorError,
-                      MisbindingError, MissingAnchorError, MissingChainError,
-                      MissingSenderKeyStateError, MisdigestError,
-                      MisregistryError, MissequenceError, RootSealError,
-                      UnverifiedBlindError, ValidationError, Vrsn_2_0, sniff)
-from ..core import (BlindState, Blinder, BoundState, Compactor, Counter, Codens, Diger,
-                    GenDex, Noncer, Number, Pather, Prefixer, Saider, Schemer, SealEvent,
-                    SealSource, Serdery, Texter, exchange, messagize)
-from ..peer.exchanging import cloneMessage, verifyAttachments
+from . import auxing, chaining, regeventing
+from .evaluating import (EdgeEvaluator, MissingEdgeNodeError, SchemaEvaluator,
+                         verifyExpandedSection)
+from ..kering import (Colds, DuplicitousRegistryError, Ilks,
+                      InvalidCredentialStateError, KeriError,
+                      MisanchorError, MisbindingError,
+                      MissingAnchorError, MissingChainError, MissingSchemaError,
+                      MissingSenderKeyStateError, MisdigestError, MisregistryError,
+                      MissequenceError, RootSealError, UnverifiedBlindError,
+                      ValidationError, Vrsn_2_0, sniff)
+from ..core import (Aggor, Blinder, Compactor, Counter,
+                    Codens, Diger, GenDex, Number, Pather, Prefixer, Parser,
+                    Saider, Schemer, SealEvent, SealSource, Serdery, Texter, exchange,
+                    exchept, messagize)
+from ..help import helping
+from ..peer.exchanging import (cloneMessage, loadParsedNestedSubstreams,
+                               verifyAttachments)
+from ..recording import ExchangeRegistryStateRecord
 
 logger = ogler.getLogger()
 
@@ -37,12 +47,13 @@ PreviousRoutes = {
     Ipex.spurn: (Ipex.apply, Ipex.offer, Ipex.agree, Ipex.grant),
 }
 
-DisclosedNodeIlks = (None, Ilks.acm, Ilks.ace, Ilks.act, Ilks.acg)
-EdgeSectionLabels = ("d", "u", "o", "w")
-EdgeGroupLabels = ("d", "u", "s", "o", "w")
-EdgeNodeLabels = ("d", "u", "n", "s", "o", "w")
-UnaryEdgeOps = ("I2I", "NI2I", "DI2I", "E1E", "NOT")
-EdgeGroupOps = ("AND", "OR")
+FieldMapIlks = (None, Ilks.acm, Ilks.ace)
+DisclosedNodeIlks = FieldMapIlks + (Ilks.act, Ilks.acg)
+# Parsed attachment fields forbidden on Offer ACDC nodes.
+NodeAttachmentFields = ("sigers", "wigers", "cigars", "tsgs", "lsgs", "frcs",
+                        "sscs", "ssts", "tdcs", "bsqs", "bsss", "tmqs",
+                        "essrs", "ptds", "nests")
+
 
 def _streamSerder(stream):
     """Extract the message serder from a bare or nested artifact stream.
@@ -169,7 +180,7 @@ def _normalizeNestedStream(stream):
                            version=Vrsn_2_0)
 
 
-def _normalizeNodeStream(stream, attachment=None):
+def _normalizeNodeStream(stream, attachment=None, *, allowAttachments=True):
     """Normalize one disclosed ACDC node into a nested V2 substream.
 
     Parameters:
@@ -178,6 +189,8 @@ def _normalizeNodeStream(stream, attachment=None):
         attachment (bytes | bytearray | None): Optional attachment section to
             pair with the ACDC body when ``stream`` is not already a stream
             carrying attachments.
+        allowAttachments (bool): False rejects any attachment material carried
+            by the normalized node.
 
     Returns:
         bytearray: Nested V2 body-with-attachments group for one ACDC node.
@@ -190,17 +203,34 @@ def _normalizeNodeStream(stream, attachment=None):
             raise ValueError("IPEX node nests must carry disclosed ACDC nodes")
         if attachment:
             raise ValueError("cannot append attachment bytes to a pre-nested ACDC node")
-        return bytearray(stream.raw) if hasattr(stream, "raw") else bytearray(stream)
+        nested = bytearray(stream.raw) if hasattr(stream, "raw") else bytearray(stream)
+    else:
+        raw = bytes(stream.raw) if hasattr(stream, "raw") else bytes(stream)
+        serder = _streamSerder(raw)
+        if serder.proto != Protocols.acdc or serder.ilk not in DisclosedNodeIlks:
+            raise ValueError("IPEX node nests must carry disclosed ACDC nodes")
 
-    raw = bytes(stream.raw) if hasattr(stream, "raw") else bytes(stream)
-    serder = _streamSerder(raw)
-    if serder.proto != Protocols.acdc or serder.ilk not in DisclosedNodeIlks:
-        raise ValueError("IPEX node nests must carry disclosed ACDC nodes")
+        # Rebuild plain ACDC input into the same per-node framing so later proof
+        # groups can live on the owning node without changing the outer layout.
+        atc = raw[serder.size:] if attachment is None else bytes(attachment)
+        nested = _normalizeNestedStream(raw[:serder.size] + atc)
 
-    # Rebuild plain ACDC input into the same per-node framing so later proof
-    # groups can live on the owning node without changing the outer layout.
-    atc = raw[serder.size:] if attachment is None else bytes(attachment)
-    return _normalizeNestedStream(raw[:serder.size] + atc)
+    if not allowAttachments:
+        # Parse only to inspect the CESR groups; do not process or store them.
+        ims = bytearray(nested)
+        parsed = Parser(version=Vrsn_2_0).parse(ims=ims,
+                                                framed=True,
+                                                processive=False)
+        hasAttachments = False
+        if len(parsed) == 1:
+            node = parsed[0]
+            parsedNode = node if isinstance(node, Mapping) else node.__dict__
+            hasAttachments = any(parsedNode.get(field)
+                                 for field in NodeAttachmentFields)
+        if ims or len(parsed) != 1 or hasAttachments:
+            raise ValueError("offer ACDC nodes must not carry attachments")
+
+    return nested
 
 
 def _validSingleDagList(value, itemtype):
@@ -295,7 +325,7 @@ def _validDisclosurePath(value):
 
 def _sign(hab, serder, *, nests=None, anchor=False, endorsers=None,
           anchorers=None, gvrsn=None):
-    """Sign and messagize an outer IPEX exchange with optional nested streams.
+    """Authenticate and messagize an outer IPEX exchange with optional nests.
 
     Parameters:
         hab (Hab): Habitat used to sign the outer exchange.
@@ -303,17 +333,18 @@ def _sign(hab, serder, *, nests=None, anchor=False, endorsers=None,
         nests (list[bytes | bytearray] | None): Optional nested substreams to
             append in the outer attachment section.
         anchor (bool): True creates a permitted KEL event sealing
-            ``serder.said`` and attaches its source-seal couple to the exchange.
+            ``serder.said`` and attaches its source-seal couple instead of a
+            redundant sender signature.
         endorsers (list[Hab] | None): Additional local habitats that sign the
-            same outer exchange as non-sender grantors (e.g proxy AIDs).
+            same outer exchange as non-sender endorsers (e.g. principal AIDs).
         anchorers (list[Hab] | None): Additional local transferable habitats
             whose KELs seal the same outer exchange.
         gvrsn (Versionage | None): Optional CESR genus version override for the
             attachment and nesting groups.
 
     Returns:
-        bytearray: Full signed exchange stream including the outer message body,
-            attachments, and any nested substreams.
+        bytearray: Full authenticated exchange stream including the outer message
+            body, attachments, and any nested substreams.
     """
     gvrsn = gvrsn if gvrsn is not None else Vrsn_2_0
     nests = nests if nests else None
@@ -330,11 +361,13 @@ def _sign(hab, serder, *, nests=None, anchor=False, endorsers=None,
 
         # Local signing requires access to the same hab
         if endorser.db is not hab.db:
-            raise ValueError("additional grantors must belong to the sender's Habery")
+            raise ValueError(
+                "additional authentication habitats must belong to the sender's Habery")
 
         # The sender is already authenticated separately
         if endorser.pre == hab.pre:
-            raise ValueError("sender must not be repeated as an additional grantor")
+            raise ValueError(
+                "sender must not be repeated as an additional endorser or anchorer")
 
     if anchor:
         # Only transferable identifiers can append the KEL event that carries the seal.
@@ -366,7 +399,7 @@ def _sign(hab, serder, *, nests=None, anchor=False, endorsers=None,
         if not anchorer.kever.prefixer.transferable:
             raise ValueError("anchored IPEX endorsements require transferable AIDs")
 
-        # Seal the immutable outer EXN SAID in the anchorer's KEL.
+        # Seal the immutable outer exchange SAID in the anchorer's KEL.
         kwa = dict(data=[dict(d=serder.said)],
                    kind=anchorer.kever.serder.kind,
                    version=anchorer.kever.serder.pvrsn,
@@ -381,24 +414,25 @@ def _sign(hab, serder, *, nests=None, anchor=False, endorsers=None,
         # Explicitly name the non-sender anchorer in a source triple.
         bonds.append(SealEvent(i=anchorer.pre, s=aserder.snh, d=aserder.said))
 
-    # Sign after anchoring so an Establishment Only rotation's new keys and lastEst are used.
     # Collect transferable signature groups separately from cigars.
     tsgs = []
     cigars = []
 
-    # Sign the outer EXN with the sender's current key state.
-    if hab.kever.prefixer.transferable:
-        # Transferable senders produce indexed signatures.
-        sigers = hab.sign(ser=serder.raw, indexed=True)
+    # A direct sender KEL anchor already authenticates the outer exchange. Sign only
+    # when no sender anchor was created so the wire carries one sender factor.
+    if not anchor:
+        if hab.kever.prefixer.transferable:
+            # Transferable senders produce indexed signatures.
+            sigers = hab.sign(ser=serder.raw, indexed=True)
 
-        # Bind those signatures to the sender's latest establishment event.
-        tsgs.append((hab.kever.prefixer,
-                     Number(sn=hab.kever.lastEst.s),
-                     Diger(qb64=hab.kever.lastEst.d),
-                     sigers))
-    else:
-        # Non-transferable senders authenticate with cigars.
-        cigars.extend(hab.sign(ser=serder.raw, indexed=False))
+            # Bind those signatures to the sender's latest establishment event.
+            tsgs.append((hab.kever.prefixer,
+                         Number(sn=hab.kever.lastEst.s),
+                         Diger(qb64=hab.kever.lastEst.d),
+                         sigers))
+        else:
+            # Non-transferable senders authenticate with cigars.
+            cigars.extend(hab.sign(ser=serder.raw, indexed=False))
 
     # Add each requested non-sender signature endorsement.
     for endorser in endorsers:
@@ -413,7 +447,7 @@ def _sign(hab, serder, *, nests=None, anchor=False, endorsers=None,
             # Non-transferable endorsers contribute unindexed signatures.
             cigars.extend(endorser.sign(ser=serder.raw, indexed=False))
 
-    # Serialize the EXN with all selected authentication factors and nests.
+    # Serialize the exchange with all selected authentication factors and nests.
     return messagize(serder=serder,
                      tsgs=tsgs or None,
                      cigars=cigars or None,
@@ -423,13 +457,36 @@ def _sign(hab, serder, *, nests=None, anchor=False, endorsers=None,
                      gvrsn=gvrsn)
 
 
+class MissingIssuerRegistryProofError(MissingChainError):
+    """An authenticated Grant can obtain its missing proof through IPEX."""
+
+
 class IpexHandler:
-    """Verify and handle the linear V2 IPEX `exn` workflow."""
+    """Verify and handle a linear V2 IPEX ``xip``/``exn`` workflow."""
 
     # Receive validated sender source couples from Exchanger.
     acceptsSscs = True
     # Receive route-filtered non-sender evidence from Exchanger.
     acceptsEvidence = True
+
+    # No registry-state policy lives here. A registry's transaction state is "a
+    # string from a small finite set of strings" defined *per registry* (ACDC spec,
+    # the TEL Transaction state, `ts` field), and whether a given state makes an ACDC
+    # acceptable is the EGF's rule, not the protocol's: "Typically, in a given EGF
+    # ... all links ... MUST be valid" (Edge Section, provenance chains). So this
+    # handler authenticates each registry proof, records the state it carries in
+    # `Baser.exrs`, and leaves judging it to an application or EGF evaluator -- the
+    # same split the v1 path keeps, where `IpexHandler.verify` checks sequencing
+    # and the `Verifier` decides chain validity.
+
+    # The m-ary Operator reducers this handler applies to an Edge-group. Named here
+    # rather than reached for inline because ACDC assigns "the actual logic for
+    # interpreting the validity of a set of chained or treed ACDCs" to the EGF (ACDC
+    # spec, Edge Section > Edge-group > Operator, `o` field); the Kleene lattice in
+    # acdc.chaining is keripy's default answer to that deferral, not something the
+    # protocol imposes, so a profile overrides this attribute rather than forking the
+    # handler.
+    MAryReducers = chaining.MAryReducers
 
     def __init__(self, resource, hby, notifier, rgy=None):
         """Create a handler for one IPEX route.
@@ -448,6 +505,14 @@ class IpexHandler:
         self.hby = hby
         self.notifier = notifier
         self.rgy = rgy
+        self.auxiliary = None
+        self.schemaEvaluator = SchemaEvaluator(hby.db)
+        self.edgeEvaluator = EdgeEvaluator(
+            schemaEvaluator=self.schemaEvaluator,
+            verifyNode=self._verifyIssuerAuthNode,
+            isDelegated=hby.kvy.isDelegated,
+            reducers=self.MAryReducers,
+        )
         # Only Grant treats unresolved non-sender evidence as optional. Other
         # IPEX verbs continue rejecting foreign evidence before persistence.
         # Store this policy per route-specific handler instance.
@@ -462,20 +527,22 @@ class IpexHandler:
             attachments (list | None): Parsed attachment payloads, unused in the
                 current linear workflow validation.
             nests (list | None): Parsed V2 nested artifacts. In the current
-                single-DAG workflow ``offer`` may carry a metadata DAG subset
-                and ``grant`` may carry the final disclosed DAG.
+                single-DAG workflow ``offer`` may carry an ACDC DAG subset and
+                ``grant`` may carry the final disclosed DAG.
             sscs (list | None): Sender source-seal couples retained after KRAM.
-            evidence (tuple | None): Post-KRAM non-sender signature groups,
-                cigars, and source-seal triples accepted by ``verifyEvidence``.
+            evidence (tuple | None): Post-KRAM signature groups, cigars, and
+                source-seal triples accepted for route validation.
 
         Returns:
             bool: True when the message is valid for the linear IPEX workflow,
                 False otherwise.
 
         Raises:
-            MissingChainError: When a grant's issuer-auth proof needs TEL
+            MissingChainError: When a disclosed ACDC's issuer-auth proof needs
                 evidence that is not yet available locally and the exchange
                 should be retried from escrow later.
+            MissingSchemaError: When a disclosed ACDC names a schema that is not
+                yet available locally and the exchange should be retried later.
             MissingSenderKeyStateError: When a required sender anchor refers
                 to KEL evidence that is not yet available locally.
         """
@@ -486,7 +553,7 @@ class IpexHandler:
         evidence = evidence if evidence is not None else ([], [], [])
         q = serder.ked.get("q")
         attrs = serder.ked["a"]
-        dig = serder.ked["p"]
+        dig = serder.ked.get("p", "")
 
         route = serder.ked["r"]
         parts = route.split("/")
@@ -536,20 +603,12 @@ class IpexHandler:
         # while replies must first resolve and validate their prior exchange.
         pserder = None
         if not dig:
-            if verb == Ipex.apply:
-                # Apply is always a thread opener, so it must provide both
-                # receiver and transaction id on the message body.
-                if not (serder.ked.get("ri", "") and serder.ked.get("x", "")):
-                    return False
-            elif verb in (Ipex.offer, Ipex.grant):
-                # Offer and grant may also open a thread, but must then carry
-                # both the receiver and the generated exchange id themselves.
-                if not (serder.ked.get("ri", "") and serder.ked.get("x", "")):
-                    return False
-            else:
-                # Agree, admit, and spurn can only appear as replies.
+            # Apply always opens a thread; Offer and Grant may also open one.
+            if (serder.ilk != Ilks.xip
+                    or verb not in (Ipex.apply, Ipex.offer, Ipex.grant)
+                    or not serder.ked.get("ri", "")):
                 return False
-        elif verb == Ipex.apply:
+        elif serder.ilk != Ilks.exn or verb == Ipex.apply:
             return False
         else:
             # Retrieve prior serder
@@ -590,9 +649,25 @@ class IpexHandler:
                                             diger=sscs[-1][1]):
                 return False
 
-        # Stage 5: offer may disclose only a reachable metadata subgraph.
+        # Stage 5: validate the ACDC subgraph carried by the Offer.
         if verb == Ipex.offer and nests:
-            if self._walkGraph(origin=attrs["o"][0], nests=nests, closed=False) is None:
+            walked = self._walkGraph(origin=attrs["o"][0], nests=nests, closed=False)
+            if walked is None:
+                return False
+
+            offerNodes, offerOrder = walked
+            # Keep issuer proofs on the later Grant.
+            hasAttachments = False
+            for said in offerOrder:
+                node = offerNodes[said]
+                parsed = node if isinstance(node, Mapping) else node.__dict__
+                hasAttachments = any(parsed.get(field) for field in NodeAttachmentFields)
+                if hasAttachments:
+                    break
+            if hasAttachments:
+                return False
+
+            if not self._verifyNodeSchemas(nodes=offerNodes, order=offerOrder):
                 return False
 
         # If the message is a Grant, resolve dp if it is empty or not
@@ -632,40 +707,119 @@ class IpexHandler:
                 except Exception:
                     return False
 
-                walked = self._walkGraph(origin=origins[0], nests=nests, closed=True)
+                walked = self._walkGraph(origin=origins[0], nests=nests, closed=False)
                 if walked is None:
                     return False
-                if not self._verifyGraphSemantics(nodes=walked[0], order=walked[1]):
-                    return False
+                grantNodes, grantOrder = walked
+
+                # A Grant may not replay field-map metadata as the credential.
+                for grantNode in grantNodes.values():
+                    grantSerder = (grantNode["serder"] if isinstance(grantNode, dict)
+                                   else grantNode.serder)
+                    if (grantSerder.ilk in FieldMapIlks
+                            and grantSerder.sad.get("u") == ""):
+                        return False
+
+                # First enforce what was requested, then enforce what the
+                # accepted Offer promised before authenticating the Grant.
                 if not self._verifyDisclosurePlan(plan=plan,
                                                   origin=origins[0],
-                                                  nodes=walked[0],
-                                                  order=walked[1]):
+                                                  nodes=grantNodes,
+                                                  order=grantOrder):
+                    return False
+                if not self._verifyOfferFulfillment(agree=pserder,
+                                                    grantOrigin=origins[0],
+                                                    grantNodes=grantNodes):
                     return False
 
-                # Stage 6: authenticate each disclosed node's issuer.
-                if not self._verifyIssuerAuthGraph(nodes=walked[0], order=walked[1]):
+                # Stage 6: evaluate the disclosed DAG to one verdict, rooted at the
+                # origin. A node's verdict is its issuer-auth proof and own-schema
+                # result conjoined with its reduced Edge Section. A leaf's verdict is
+                # its Operator relation and schema pins conjoined with the far node's
+                # verdict --
+                # so the far node's status reaches the m-ary reduction as a member
+                # rather than as a separate operator-blind sweep beside it. The
+                # origin is where the answer is read, and its own node verdict sits
+                # outside every Edge-group reduction because no edge points at it.
+                records = {}
+                pending = None
+                if self.auxiliary is not None and self.rgy is not None:
+                    pending = self.auxiliary.grants.get(serder.said)
+                    if pending is not None and helping.nowUTC() > pending.deadline:
+                        return False
+                    store = self.rgy.store if pending is not None else None
+                    blinders = self.auxiliary.issuerBlinders(serder, store=store)
+                    for said, nest in grantNodes.items():
+                        parsed = nest if isinstance(nest, dict) else vars(nest)
+                        if parsed["serder"].regid:
+                            grantNodes[said] = dict(parsed, issuerBlinders=blinders)
+                verdict = self.edgeEvaluator.evaluate(
+                    origins[0], nodes=grantNodes, records=records)
+                if verdict is None:  # malformed shape somewhere in the disclosed DAG
                     return False
 
-                # Require Exchanger's fixed three-part evidence result.
+                pendingProof = None
+                if verdict.verdict != chaining.Verdicts.valid:
+                    # An unknown the recipient can still resolve -- a registry whose
+                    # TEL has not replicated, a pinned schema not yet cached -- keeps
+                    # the exchange retryable through the Exchanger's escrow. An
+                    # unknown nothing settles, and anything decided against, refuses
+                    # here: escrowing either would promise a retry that cannot
+                    # succeed.
+                    # A pinned schema goes to the Exchanger's schema escrow, which
+                    # asks for it by SAID; any other retryable unknown waits on TEL
+                    # or KEL proof. One schema at a time, as that escrow expects.
+                    if (verdict.verdict == chaining.Verdicts.unknown and verdict.retryable):
+                        # An undisclosed node may be irrelevant under OR. When it
+                        # contributes to the final unknown, however, the current
+                        # Grant is incomplete and external evidence cannot repair it.
+                        if any(isinstance(cause, MissingEdgeNodeError)
+                               for cause in verdict.causes):
+                            return False
+                        for cause in verdict.causes:
+                            if isinstance(cause, MissingSchemaError):
+                                raise cause
+                        pendingProof = next(
+                            (cause for cause in verdict.causes
+                             if isinstance(cause, MissingIssuerRegistryProofError)), None)
+                        if pendingProof is None:
+                            raise MissingChainError(verdict.reason)
+                    else:
+                        return False
+
                 try:
-                    _, _, extraSeals = evidence
+                    tsgs, cigars, extraSeals = evidence
                 except (TypeError, ValueError):
                     return False
 
-                # Verify every presentation registry declared across the DAG.
+                origin = grantNodes[origins[0]]
+                origin = origin["serder"] if isinstance(origin, dict) else origin.serder
+
+                # Sender is always a Grantor
+                grantors = {serder.pre}
+
+                # Use the origin's issuee or issuer as a Grantor when present, add it to the Grantors
+                originGrantor = origin.iseaid or origin.israid
+                if originGrantor:
+                    grantors.add(originGrantor)
+
+                # Add Grantors from the Grant's supplied evidence
+                grantors.update(prefixer.qb64 for prefixer, _, _, _ in tsgs)
+                grantors.update(cigar.verfer.qb64 for cigar in cigars)
+                grantors.update(prefixer.qb64 for prefixer, _, _ in extraSeals)
+
+                # Verify every registry declared for a Grantor in this disclosure.
                 tethered = self._verifyPresentationAuthGraph(
                     serder=serder,
-                    nodes=walked[0],
-                    order=walked[1],
+                    nodes=grantNodes,
+                    order=grantOrder,
+                    grantors=grantors,
                 )
                 if tethered is None:
                     return False
 
                 # A truthy ax requires one permitted Grant anchorer.
                 if requiresAnchor:
-                    origin = walked[0][origins[0]]
-                    origin = origin["serder"] if isinstance(origin, dict) else origin.serder
                     anchorers = set(tethered)
 
                     if sscs and self._verifySourceAnchor(serder=serder,
@@ -685,56 +839,43 @@ class IpexHandler:
                     if not any(aid and aid in anchorers for aid in candidates):
                         return False
 
+                if pendingProof is not None:
+                    if pending is None:
+                        self.auxiliary.pruneGrants()
+                        deadline = helping.nowUTC() + self.auxiliary.grantProofTimeout
+                    else:
+                        deadline = pending.deadline
+                    self.auxiliary.grants[serder.said] = auxing.PendingGrant(serder, tuple(nests), deadline)
+                    raise pendingProof
+
+                # The grant is accepted, so keep what each disclosed node's registry
+                # said about it for whoever judges acceptability. Written only
+                # here, after every refusal above, so a refused or escrowed grant
+                # leaves no rows behind.
+                for nodeSaid, record in records.items():
+                    self.hby.db.exrs.pin(
+                        keys=(serder.said, nodeSaid),
+                        val=ExchangeRegistryStateRecord(regid=record.regid,
+                                                        said=record.said,
+                                                        sn=record.sn,
+                                                        state=record.state,
+                                                        stamp=record.stamp))
+
         return True
 
     def _verifySourceAnchor(self, serder, aid, number, diger):
-        """Verify one source reference against the anchorer's current Kever."""
-
-        # Resolve the anchorer's verified current key state.
-        kever = self.hby.db.kevers.get(aid)
-        # Missing key state is retryable after KEL retrieval.
-        if kever is None:
-            raise MissingSenderKeyStateError(f"missing current key state for {aid}")
-
-        # Compare the source reference with the current establishment state.
-        lastEst = kever.lastEst
-        # Reject references older than the current key state.
-        if number.sn < lastEst.s:
-            return False
-        # Require an exact SAID at the current establishment sequence number.
-        if number.sn == lastEst.s and diger.qb64 != lastEst.d:
-            return False
-
-        # Resolve the referenced event from the anchorer's accepted KEL.
-        prefix = aid.encode("utf-8")
-        eventSaid = self.hby.db.kels.getLast(keys=prefix, on=number.sn)
-
-        # A missing event can become verifiable after KEL retrieval.
-        if eventSaid is None:
+        """Verify one source reference against the anchorer's accepted KEL."""
+        prefixer = Prefixer(qb64=aid)
+        _, _, seals, invalid, missing = verifyAttachments(
+            hby=self.hby,
+            serder=serder,
+            sourceSeals=[(prefixer, number, diger)],
+        )
+        if missing:
             raise MissingSenderKeyStateError(
                 f"missing KEL event at sn={number.sn} for {aid}")
-        # Reject a digest that does not match the accepted event at this SN.
-        if eventSaid != diger.qb64:
-            return False
 
-        # Load the event body needed to inspect its seals.
-        event = self.hby.db.evts.get(keys=(prefix, diger.qb64b))
-        # Treat a missing accepted event body as retryable KEL evidence.
-        if event is None:
-            raise MissingSenderKeyStateError(
-                f"missing KEL event body at sn={number.sn} for {aid}")
-        # References after lastEst must name interaction events.
-        if number.sn > lastEst.s and event.ilk != Ilks.ixn:
-            return False
-
-        # Inspect every event seal for the outer IPEX SAID.
-        for seal in event.seals or []:
-            # Accept only a mapping that anchors this exact message.
-            if isinstance(seal, Mapping) and seal.get("d") == serder.said:
-                return True
-
-        # Reject a valid KEL event that does not anchor this message.
-        return False
+        return not invalid and bool(seals)
 
     def _validNodeNest(self, origin, nests):
         """Validate disclosed node nests and index them by ACDC SAID.
@@ -757,6 +898,28 @@ class IpexHandler:
             # any ACDC-protocol message such as a registry TEL event.
             if nserder.proto != Protocols.acdc or nserder.ilk not in DisclosedNodeIlks:
                 return None
+
+            # Verify every expanded section SAID, including nested blocks.
+            for label in ("a", "e", "r"):
+                section = nserder.sad.get(label)
+                if not verifyExpandedSection(section, kind=nserder.kind):
+                    return None
+
+            # Verify an expanded aggregate's AGID and each element SAID.
+            aggregate = nserder.sad.get("A")
+            if isinstance(aggregate, list) and aggregate:
+                try:
+                    aggor = Aggor(ael=deepcopy(aggregate), makify=True,
+                                  kind=nserder.kind)
+                except Exception:
+                    return None
+                if aggregate[0] and aggregate[0] != aggor.agid:
+                    return None
+                for carried, computed in zip(aggregate[1:], aggor.ael[1:]):
+                    if (isinstance(carried, Mapping) and carried.get("d") and
+                            carried["d"] != computed.get("d")):
+                        return None
+
             if idx == 0 and not nserder.compare(origin):
                 return None
             # Each disclosed DAG node must occupy exactly one nest so the node
@@ -792,6 +955,11 @@ class IpexHandler:
         pverb = pparts[2]
         if pverb not in PreviousRoutes[verb]:
             return None
+        if pserder.ilk == Ilks.xip:
+            if pverb not in (Ipex.apply, Ipex.offer, Ipex.grant):
+                return None
+        elif pserder.ilk != Ilks.exn or not pserder.ked.get("p", ""):
+            return None
         if verb == Ipex.spurn and pverb == Ipex.grant and pserder.ked.get("p", ""):
             return None
 
@@ -803,7 +971,8 @@ class IpexHandler:
             return None
         if serder.ked.get("i", "") != preceiver:
             return None
-        if serder.ked.get("x", "") != pserder.ked.get("x", ""):
+        xid = pserder.said if pserder.ilk == Ilks.xip else pserder.ked.get("x", "")
+        if serder.ked.get("x", "") != xid:
             return None
 
         if self.response(pserder) is not None:
@@ -867,9 +1036,12 @@ class IpexHandler:
             if prefix != "/":
                 for part in prefix.strip("/").split("/"):
                     if part == "_":
-                        if not isinstance(value, Mapping):
+                        if isinstance(value, Mapping):
+                            said = value.get("n")
+                        elif isinstance(value, str):
+                            said = value
+                        else:
                             return False
-                        said = value.get("n")
                         nest = nodes.get(said)
                         if nest is None:
                             return False
@@ -945,6 +1117,149 @@ class IpexHandler:
         # The plan must account for every disclosed node in canonical BFS order.
         return selected == order
 
+    @staticmethod
+    def _canonicalSectionCommitment(label, section, *, kind):
+        """Compute the canonical commitment represented by an ACDC section."""
+        # Aggregate sections use an AGID instead of a normal section SAID.
+        if label == "A":
+            if isinstance(section, str):
+                try:
+                    Diger(qb64=section)
+                except Exception:
+                    return None
+                return section
+            if isinstance(section, list):
+                try:
+                    return Aggor(ael=deepcopy(section), makify=True,
+                                 kind=kind).agid
+                except Exception:
+                    return None
+            return None
+
+        # A string is already the compact SAID form of a section.
+        if isinstance(section, str):
+            try:
+                Diger(qb64=section)
+            except Exception:
+                return None
+            return section
+        if not isinstance(section, Mapping):
+            return None
+
+        # Recompute the commitment from an expanded SAD instead of trusting
+        # the SAID carried inside it. Schemas use `$id`; other sections use `d`.
+        try:
+            if label == "s":
+                compactor = Compactor(mad=deepcopy(section), makify=True,
+                                      strict=False, saids={"$id": "E"},
+                                      kind=kind)
+            else:
+                compactor = Compactor(mad=deepcopy(section), makify=True,
+                                      kind=kind)
+                compactor.compact()
+        except Exception:
+            return None
+        return compactor.said
+
+    def _verifyOfferFulfillment(self, agree, grantOrigin, grantNodes):
+        """Verify that a Grant fulfills the ACDC accepted in its Offer.
+
+        An exact root SAID fulfills the Offer directly. When a metadata Offer
+        names a different root, its section commitments must match the Grant.
+
+        Returns:
+            bool: True when the promise is fulfilled or no ACDC-specific Offer
+                exists, and False for a permanent contradiction or malformed
+                evidence.
+
+        Raises:
+            MissingChainError: The accepted Offer names metadata needed for the
+                comparison but its body is not locally available yet.
+        """
+        # Direct Grants have no accepted Offer commitment to compare.
+        if agree is None or agree.ked.get("r") != "/ipex/agree":
+            return True
+
+        # Follow the Agree to the exact Offer accepted by the disclosee
+        offerSaid = agree.ked.get("p", "")
+        offer, _ = cloneMessage(self.hby, said=offerSaid)
+        if offer is None:
+            raise MissingChainError(
+                f"missing accepted Offer message {offerSaid}")
+
+        # An Offer without an origin does not promise a particular ACDC
+        offerOrigins = offer.ked.get("a", {}).get("o")
+        if offerOrigins is None:
+            return True
+        if not _validSingleDagList(offerOrigins, str):
+            return False
+
+        offerOrigin = offerOrigins[0]
+
+        # The same root SAID directly fulfills the Offer.
+        if offerOrigin == grantOrigin:
+            return True
+
+        # A different root needs the offered metadata body for comparison.
+        try:
+            offerNests = loadParsedNestedSubstreams(self.hby, offer.said)
+        except (KeriError, TypeError, ValueError):
+            return False
+        if not offerNests:
+            raise MissingChainError(
+                f"missing metadata ACDC for accepted Offer {offer.said}")
+
+        # Reuse normal graph validation before reading the offered root node.
+        walked = self._walkGraph(origin=offerOrigin, nests=offerNests, closed=False)
+        if walked is None:
+            return False
+        offeredNodes, offeredOrder = walked
+        offeredNest = offeredNodes[offerOrigin]
+        grantNest = grantNodes.get(grantOrigin)
+        if grantNest is None:
+            return False
+        offeredSerder = (offeredNest["serder"] if isinstance(offeredNest, dict)
+                         else offeredNest.serder)
+        grantSerder = (grantNest["serder"] if isinstance(grantNest, dict)
+                       else grantNest.serder)
+
+        # Only field-map metadata can promise a different credential root.
+        if (offeredSerder.ilk not in FieldMapIlks
+                or offeredSerder.sad.get("u") != ""):
+            return False
+
+        # Metadata loaded after the Offer must pass the same schema checks as
+        # metadata carried with the original Offer.
+        if not self._verifyNodeSchemas(nodes=offeredNodes, order=offeredOrder):
+            return False
+
+        # The metadata promises the issuer independently of its sections.
+        if offeredSerder.israid != grantSerder.israid:
+            return False
+
+        # A non-empty metadata registry SAID is also part of the promise.
+        offeredRegistry = offeredSerder.sad.get("rd")
+        if offeredRegistry and offeredRegistry != grantSerder.sad.get("rd"):
+            return False
+
+        # Every non-empty offered section must have the same canonical
+        # commitment in the Grant; empty sections make no disclosure promise.
+        for label in ("s", "a", "A", "e", "r"):
+            offeredSection = offeredSerder.sad.get(label)
+
+            if offeredSection in (None, "", [], {}):
+                continue
+
+            offeredCommitment = self._canonicalSectionCommitment(
+                label, offeredSection, kind=offeredSerder.kind)
+            grantCommitment = self._canonicalSectionCommitment(
+                label, grantSerder.sad.get(label), kind=grantSerder.kind)
+
+            if offeredCommitment is None or offeredCommitment != grantCommitment:
+                return False
+
+        return True
+
     def _walkGraph(self, origin, nests, *, closed):
         """Walk the disclosed origin DAG and return the visited node order.
 
@@ -967,378 +1282,92 @@ class IpexHandler:
         if nodes is None:
             return None
 
-        # Reject if origin is not carried in the nests
-        if origin not in nodes:
+        order = self.edgeEvaluator.walk(origin, nodes=nodes, closed=closed)
+        if order is None:
             return None
-
-        # Use deque for BFS traversal so we start at the disclosed origin and
-        # then fan out across every referenced child node in graph order.
-        seen = set()
-        order = []
-        queue = deque([origin])
-
-        # Walk the graph BFS. Grant fails closed on dangling references, while
-        # offer may omit farther undisclosed nodes as long as carried nodes
-        # still form one root-reachable subgraph.
-        while queue:
-            said = queue.popleft()
-            if said in seen:
-                continue
-            seen.add(said)
-            order.append(said)
-
-            nest = nodes[said]
-            nserder = nest["serder"] if isinstance(nest, dict) else nest.serder
-
-            # Retrieve the edges from the node
-            edges = nserder.sad.get("e")
-            if edges:
-                if isinstance(edges, Mapping):
-                    blocks = [edges]
-                elif isinstance(edges, list) and all(isinstance(edge, Mapping) for edge in edges):
-                    blocks = edges
-                else:
-                    return None
-
-                # Expanded edge sections may contain nested edge groups
-                for edge in blocks:
-                    groups = deque([(edge, False)])
-                    while groups:
-                        group, nested = groups.popleft()
-                        labels = EdgeGroupLabels if nested else EdgeSectionLabels   # Leaf vs group labels
-                        if "n" in group:
-                            for label in group:
-                                if label not in EdgeNodeLabels:
-                                    return None
-                            edgeSaid = group.get("n")
-                            if not isinstance(edgeSaid, str):
-                                return None
-                            try:
-                                Saider(qb64=edgeSaid)
-                            except Exception:
-                                return None
-                            if edgeSaid not in nodes:
-                                if closed:
-                                    return None
-                                continue
-                            if edgeSaid not in seen:
-                                queue.append(edgeSaid)
-                            continue
-
-                        for label, node in group.items():
-                            if label in labels:
-                                continue
-                            if not isinstance(node, Mapping):
-                                return None
-                            groups.append((node, True))
-
-        # Even when offer omits farther nodes, every carried nest must still be
-        # part of the root-reachable disclosed graph.
-        if len(seen) != len(nodes):
-            return None
-
         return nodes, order
 
-    def _evaluateLeafEdge(self, group, *, nodes, nserder, inheritedSchema):
-        """Evaluate one disclosed leaf edge against its referenced far node.
+    def _verifyNodeSchemas(self, nodes, order):
+        """Map independent node-schema verdicts to IPEX disposition."""
+        verdict = self.schemaEvaluator.validateSchemas(nodes=nodes, order=order)
+        if verdict.verdict == chaining.Verdicts.valid:
+            return True
+        if verdict.verdict == chaining.Verdicts.unknown and verdict.retryable:
+            for cause in verdict.causes:
+                if isinstance(cause, MissingSchemaError):
+                    raise cause
+        return False
+
+    def _verifyIssuerAuthNode(self, serder, nest, *, records=None):
+        """Verify one disclosed ACDC node's issuer authentication, as a verdict.
+
+        The node authenticates through its declared factor (see
+        ._authenticateIssuer). When that factor is a registry, the transaction
+        state the Issuer blinded into the registry's head is recorded, not judged:
+        whether a state makes the ACDC acceptable for a use is the EGF's rule, and
+        an application or EGF evaluator applies it to what ``records`` keeps.
 
         Parameters:
-            group (Mapping): Leaf edge mapping that must carry an ``n`` field
-                naming the far-node SAID, and may carry a string or non-empty
-                list of strings in ``o`` plus a schema pin in ``s``.
-            nodes (dict): Mapping of disclosed node SAIDs to parsed nests built
-                during the origin-graph walk.
-            nserder (Serder): Serder for the current near node whose edge block
-                is being evaluated.
-            inheritedSchema (str | Mapping | None): Optional schema pin passed
-                down from a parent edge group.
+            serder (Serder): The disclosed ACDC node being verified.
+            nest (dict | object): The parsed nested substream that carried the
+                node, with its issuer-auth attachments.
+            records (dict | None): Where to record the ``RegStateRecord`` a
+                registry factor authenticated, keyed by node SAID.
 
         Returns:
-            bool | None: ``True`` when the leaf edge semantics are satisfied,
-                ``False`` when the leaf is well-formed but its relation or
-                schema constraints do not match, including recognized operators
-                that this verifier cannot yet evaluate, or ``None`` when the
-                leaf shape itself is malformed and verification must fail
-                closed.
+            EdgeVerdict: valid when the node authenticates; invalid when its
+            factor is permanently refused; unknown (retryable) when the verifier
+            does not yet hold enough KEL or TEL evidence to conclude.
+
+            A verdict rather than a bool because this is a member of the m-ary
+            reduction, so an Operator that does not need this node is not made to
+            wait on it or fail because of it.
         """
-        # Reject unknown leaf labels before we inspect the reference.
-        for label in group:
-            if label not in EdgeNodeLabels:
-                return None
+        try:
+            authenticated, record = self._authenticateIssuer(serder=serder, nest=nest)
+        except MissingChainError as ex:
+            return chaining.unknown(str(ex), retryable=True, cause=ex)
 
-        # Resolve the far node that this edge claims to reference.
-        edgeSaid = group.get("n")
-        if edgeSaid not in nodes:
-            return None
-        far = nodes[edgeSaid]
-        fserder = far["serder"] if isinstance(far, dict) else far.serder
+        if not authenticated:
+            return chaining.invalid(f"node {serder.said} issuer-auth proof refused")
 
-        # Normalize one operator or a list of operators.
-        op = group.get("o")
-        if op is None:
-            recognizedOps = ()
-        elif isinstance(op, str):
-            recognizedOps = (op,)
-        elif (isinstance(op, list) and op
-              and all(isinstance(operator, str) for operator in op)):
-            recognizedOps = tuple(op)
-        else:
-            return None
+        if record is None:  # authenticated by a factor that carries no state
+            return chaining.valid(f"node {serder.said} issuer-auth proof vets")
 
-        # Every declared unary operator must be recognized.
-        if any(operator not in UnaryEdgeOps for operator in recognizedOps):
-            return None
+        if records is not None:
+            records[serder.said] = record
+        return chaining.valid(f"node {serder.said} proof vets against registry "
+                              f"{record.regid}, which says {record.state!r}")
 
-        # Recognized but unevaluated leaf operators fail as unsatisfied
-        # relations instead of malformed input.
-        if "NOT" in recognizedOps or "DI2I" in recognizedOps:
-            return False
-
-        # Start from a passing state, then knock the edge down to False if
-        # any required relation check fails.
-        matched = True
-        if "E1E" in recognizedOps:
-            if (not nserder.iseaid
-                    or not fserder.iseaid
-                    or nserder.iseaid != fserder.iseaid):
-                matched = False
-
-        # I2I compares the near issuer to the far Issuee. NI2I is explicitly
-        # non-delegative and therefore adds no issuer-to-Issuee equality.
-        if matched and "I2I" in recognizedOps:
-            if not fserder.iseaid:
-                matched = False
-            elif nserder.israid != fserder.iseaid:
-                matched = False
-
-        # A leaf may pin the far node's schema directly, otherwise it
-        # inherits the schema pin from its parent group.
-        edgeSchema = group["s"] if "s" in group else inheritedSchema
-        if matched and edgeSchema is not None:
-            edgeSchemer = None
-            if isinstance(edgeSchema, str):
-                edgeSchemaId = edgeSchema
-            elif isinstance(edgeSchema, Mapping):
-                declared = edgeSchema.get("$id")
-                if not isinstance(declared, str):
-                    return None
-                try:
-                    edgeSchemer = Schemer(sed=deepcopy(edgeSchema))
-                except (ValidationError, ValueError):
-                    return None
-                if edgeSchemer.said != declared:
-                    return None
-                edgeSchemaId = edgeSchemer.said
-            else:
-                return None
-
-            farSchema = fserder.schema
-            if isinstance(farSchema, Mapping):
-                farSchemaId = farSchema.get("$id")
-            elif isinstance(farSchema, str):
-                farSchemaId = farSchema
-            else:
-                return None
-            if not isinstance(farSchemaId, str):
-                return None
-
-            # A direct schema SAID match is enough. Otherwise load or build
-            # the schema and verify the far node against it.
-            if edgeSchemaId != farSchemaId:
-                if edgeSchemer is None:
-                    edgeSchemer = self.hby.db.schema.get(edgeSchemaId)
-                    if edgeSchemer is None:
-                        return None
-                try:
-                    edgeSchemer.verify(fserder.raw)
-                except ValidationError:
-                    matched = False
-
-        return matched
-
-    MaxEdgeGroupDepth = 24  # cap on nested edge-group recursion depth
-
-    def _evaluateGroupEdge(self, group, *, nodes, nserder, nested, inheritedSchema,
-                           _depth=0):
-        """Evaluate one disclosed edge group and reduce its child results.
-
-        Parameters:
-            group (Mapping): Edge-section or nested edge-group mapping whose
-                child entries are either more groups or leaf edges.
-            nodes (dict): Mapping of disclosed node SAIDs to parsed nests built
-                during the origin-graph walk.
-            nserder (Serder): Serder for the current near node whose edge block
-                is being evaluated.
-            nested (bool): ``True`` when ``group`` is a nested edge group and
-                therefore allows group-only labels like ``s``; ``False`` for a
-                top-level edge section.
-            inheritedSchema (str | Mapping | None): Optional schema pin passed
-                down from the parent edge group.
-            _depth (int): internal nesting depth, capped at MaxEdgeGroupDepth.
-                Not part of the public interface.
+    def _authenticateIssuer(self, serder, nest):
+        """Verify one ACDC using its declared issuer authentication factor.
 
         Returns:
-            bool | None: ``True`` when the group is well-formed and its child
-                results satisfy the group's ``AND`` or ``OR`` semantics,
-                ``False`` when the group is well-formed but the reduced child
-                result fails, or ``None`` when the group shape is malformed and
-                verification must fail closed.
-        """
-        # Guard against a crafted grant carrying deeply nested edge groups,
-        # which would otherwise raise a raw RecursionError.
-        # Fail CLOSED by returning None, matching the _evaluate* family contract
-        # and the caller (`if matched is not True: return False`), which does not
-        # catch exceptions -- raising here would propagate past the caller
-        # instead of failing verification closed. Legitimate edge sections
-        # nest only a few levels deep, well within the cap.
-        if _depth > self.MaxEdgeGroupDepth:
-            return None
-
-        # Top-level edge sections and nested edge groups allow slightly
-        # different reserved labels, so choose the right set up front.
-        labels = EdgeGroupLabels if nested else EdgeSectionLabels
-
-        # Nested groups may contribute an m-ary operator and a shared schema
-        # pin for every child below them.
-        groupOp = group.get("o", "AND")
-        if not isinstance(groupOp, str) or groupOp not in EdgeGroupOps:
-            return None
-
-        # Nested groups can pin one schema for every child below them.
-        nextSchema = group.get("s", inheritedSchema) if nested else inheritedSchema
-        results = []
-        for label, node in group.items():
-            if label in labels:
-                continue
-            if not isinstance(node, Mapping):
-                return None
-
-            # Recurse into each child and fail closed if any child is malformed.
-            if "n" in node:
-                matched = self._evaluateLeafEdge(node,
-                                                 nodes=nodes,
-                                                 nserder=nserder,
-                                                 inheritedSchema=nextSchema)
-            else:
-                matched = self._evaluateGroupEdge(node,
-                                                  nodes=nodes,
-                                                  nserder=nserder,
-                                                  nested=True,
-                                                  inheritedSchema=nextSchema,
-                                                  _depth=_depth + 1)
-            if matched is None:
-                return None
-            results.append(matched)
-
-        if not results:
-            return None
-
-        # Reduce the child booleans according to the group's operator.
-        return any(results) if groupOp == "OR" else all(results)
-
-    def _verifyGraphSemantics(self, nodes, order):
-        """Verify grant edge operators and edge-schema pins across walked nodes.
-
-        Parameters:
-            nodes (dict): Mapping of disclosed node SAID to parsed nest.
-            order (list): Breadth-first walk order returned by ``_walkGraph``.
-
-        Returns:
-            bool: True when every walked edge block is well-formed and its
-                leaf-level and group-level operator/schema constraints are
-                satisfied; False on any malformed or violated edge semantics.
-        """
-        for said in order:
-            # Current near node from the walked grant DAG
-            near = nodes[said]
-
-            # Retrieve node serder
-            nserder = near["serder"] if isinstance(near, dict) else near.serder
-
-            # No edges means nothing more to validate for this node
-            edges = nserder.sad.get("e")
-            if not edges:
-                continue
-
-            # Normalize a single edge block or a list of edge blocks
-            if isinstance(edges, Mapping):
-                blocks = [edges]
-            elif isinstance(edges, list) and all(isinstance(edge, Mapping) for edge in edges):
-                blocks = edges
-            else:
-                return False
-
-            for edge in blocks:
-                # Evaluate the whole edge tree from the root down. Each leaf
-                # returns one boolean and each group reduces its child booleans
-                # with AND/OR using any inherited schema pin.
-                if "n" in edge:
-                    matched = self._evaluateLeafEdge(edge,
-                                                     nodes=nodes,
-                                                     nserder=nserder,
-                                                     inheritedSchema=None)
-                else:
-                    matched = self._evaluateGroupEdge(edge,
-                                                      nodes=nodes,
-                                                      nserder=nserder,
-                                                      nested=False,
-                                                      inheritedSchema=None)
-                if matched is not True:
-                    return False
-
-        return True
-
-    def _verifyIssuerAuthGraph(self, nodes, order):
-        """Verify issuer-auth proof groups for each walked disclosed DAG node.
-
-        Parameters:
-            nodes (dict): Mapping of disclosed node SAID to parsed nest.
-            order (list): Breadth-first walk order returned by ``_walkGraph``.
-
-        Returns:
-            bool: True when every walked node has a valid issuer registry,
-                direct KEL anchor, or current issuer signature factor.
+            tuple: ``(authenticated, record)``, where ``record`` is the vetted
+                ``RegStateRecord`` when the registry factor authenticated the node
+                and ``None`` for any other factor or a refusal.
 
         Raises:
             MissingChainError: When an issuer factor names KEL or TEL evidence
                 that the verifier has not loaded locally yet.
         """
-        # Run proof verification in graph order so each registry-backed node is
-        # checked against the exact nested substream that carried its body.
-        for said in order:
-
-            # Resolve the node-local body and attachments.
-            nest = nodes[said]
-
-            # Read the ACDC body from either parsed representation.
-            nserder = nest["serder"] if isinstance(nest, dict) else nest.serder
-
-            # Require one valid issuer authentication factor per node.
-            if not self._verifyIssuerAuthNode(serder=nserder, nest=nest):
-                return False
-
-        # Every disclosed node passed issuer authentication.
-        return True
-
-    def _verifyIssuerAuthNode(self, serder, nest):
-        """Verify one ACDC using its declared issuer authentication factor."""
 
         # Authentication Factor 1: Registry
         # First check if a registry was declared, if so verify it
         regk = serder.sad.get("rd")
         if regk:
+            extras = nest.get("issuerBlinders") if isinstance(nest, dict) else None
             record = self._vetRegistry(regk=regk,
-                                       proofs=self._blindProofs(nest),
+                                       proofs=self._blindProofs(nest, extra=extras),
                                        target=serder.said,
-                                       acdc=serder)
-            if record is None:
-                return False
-            return True
+                                       acdc=serder,
+                                       awaitProof=extras is not None)
+            return record is not None, record
 
         # An inner rd without a top-level rd selects the unsupported hidden
         # issuer-registry form; it must not fall through to another factor.
-        if self._presentationRegistries(serder) is None:
-            return False
+        if self._hidesIssuerRegistry(serder):
+            return False, None
 
         # Authentication Factor 2: Seal Anchor
         # Registry-less ACDCs must identify a direct issuer AID.
@@ -1346,13 +1375,13 @@ class IpexHandler:
 
         # Reject a credential with no issuer authentication identity.
         if not issuer:
-            return False
+            return False, None
 
         # Parse the issuer identifier before processing attachments.
         try:
             prefixer = Prefixer(qb64=issuer)
         except Exception:
-            return False
+            return False, None
 
         # Normalize object and dictionary nest representations.
         parsed = nest if isinstance(nest, dict) else nest.__dict__
@@ -1382,7 +1411,7 @@ class IpexHandler:
 
             # A supplied issuer anchor is the selected factor. An invalid anchor
             # must not silently downgrade the ACDC to signature authentication.
-            return bool(validSeals)
+            return bool(validSeals), None
 
         # Authentication Factor 3: Signatures
         # Fall back to signature verification when no registry or anchor is supplied
@@ -1444,29 +1473,20 @@ class IpexHandler:
                 f"missing current issuer KEL evidence for ACDC {serder.said}")
 
         # Require at least one valid current issuer signature.
-        return bool(validTsgs or validCigars)
+        return bool(validTsgs or validCigars), None
 
     @staticmethod
-    def _blindProofs(nest):
-        """Rebuild all parsed node-local blind disclosures as Blinders."""
-        # Read sequenced blind disclosures from the parsed node.
-        bsqs = nest.get("bsqs", []) if isinstance(nest, dict) else nest.bsqs
+    def _blindProofs(nest, *, extra=None):
+        """Combine the node's attached and supplemental blind disclosures."""
+        if isinstance(nest, dict):
+            proofs = regeventing.loadBlindProofs(nest.get("bsqs"), nest.get("bsss"))
+        else:
+            proofs = regeventing.loadBlindProofs(nest.bsqs, nest.bsss)
 
-        # Read bound blind disclosures from the parsed node.
-        bsss = nest.get("bsss", []) if isinstance(nest, dict) else nest.bsss
-
-        # Rebuild each sequenced disclosure as a BlindState proof.
-        proofs = []
-        for proof in bsqs:
-            stream = b''.join(item.qb64b for item in proof)
-            proofs.append(Blinder(clan=BlindState, qb64=stream))
-
-        # Rebuild each bound disclosure as a BoundState proof.
-        for proof in bsss:
-            stream = b''.join(item.qb64b for item in proof)
-            proofs.append(Blinder(clan=BoundState, qb64=stream))
-
-        # Return every proof attached to this one ACDC node.
+        # Supplemental proofs can overlap the original Grant attachments.
+        if extra:
+            attached = {proof.said for proof in proofs}
+            proofs.extend(proof for proof in extra if proof.said not in attached)
         return proofs
 
     def _registryEvidence(self, regk):
@@ -1501,19 +1521,33 @@ class IpexHandler:
         return rip, updates
 
     def _vetRegistry(self, regk, proofs, target, controller=None, acdc=None,
-                     cutoff=None, sourceSeals=None, requireSource=False):
+                     cutoff=None, sourceSeals=None, requireSource=False, awaitProof=False):
         """Vet one issuer or presentation registry using matching BLIDs."""
 
-        # Require disclosed proofs and a locally available TEL chain.
-        if not proofs or (evidence := self._registryEvidence(regk)) is None:
+        if not proofs and not awaitProof:
+            return None
+        try:
+            evidence = self._registryEvidence(regk)
+        except MissingChainError as ex:
+            if awaitProof:
+                raise MissingIssuerRegistryProofError(str(ex)) from ex
+            raise
+        if evidence is None:
             return None
 
-        # Import lazily to avoid the ACDC module cycle.
-        from . import regeventing
         try:
+            if awaitProof:
+                rip, updates = evidence
+                if rip.said != regk or rip.sad["i"] != acdc.israid:
+                    return None
+                if not updates:
+                    regeventing.vet(rip=rip, db=self.hby.db)
+                    raise MissingIssuerRegistryProofError(f"registry {regk} has no state update")
+
             # Resolve node-local source triples into exact TEL anchor claims.
             sources = {}
             unresolved = False
+            missingUpdate = None
             if requireSource:
                 for prefixer, number, diger in sourceSeals or []:
                     if prefixer.qb64 != controller:
@@ -1537,6 +1571,25 @@ class IpexHandler:
                         unresolved = True
                         continue
 
+                    # Check the event's anchors
+                    for seal in event.ked.get("a", []):
+                        if not isinstance(seal, Mapping) or seal.get("i") != regk:
+                            continue
+                        try:
+                            sn = Number(numh=seal["s"]).num
+                            Diger(qb64=seal["d"])
+                        except (KeyError, TypeError, ValueError, KeriError):
+                            sn = None
+                        if sn is None:
+                            continue
+
+                        # Check the local TEL for the registry update
+                        update = self.rgy.store.seqEvent(regk, sn)
+
+                        # If none is found the verifier is behind
+                        if update is None:
+                            missingUpdate = (sn, seal["d"])
+
                     # Match the source only to TEL events it actually seals.
                     for update in evidence[1]:
                         if regeventing._verifyAnchorCouple(
@@ -1546,6 +1599,11 @@ class IpexHandler:
                                 number=number,
                                 diger=diger):
                             sources[update.said] = diger.qb64
+
+                if missingUpdate is not None:
+                    sn, said = missingUpdate
+                    raise MissingChainError(
+                        f"missing presentation registry update {sn} {said} for {regk}")
 
                 # An unavailable attached source is retryable after KEL retrieval.
                 if not sources and unresolved:
@@ -1574,13 +1632,19 @@ class IpexHandler:
 
         # Missing KEL anchors can be resolved by later evidence retrieval.
         except MissingAnchorError as ex:
-            raise MissingChainError(f"registry {regk} is missing anchored TEL evidence") from ex
+            error = MissingIssuerRegistryProofError if awaitProof else MissingChainError
+            raise error(f"registry {regk} is missing anchored TEL evidence") from ex
 
         # An unresolved attached source may later prove the selected binding.
         except MisanchorError as ex:
             if requireSource and unresolved:
                 raise MissingChainError(
                     f"missing presentation anchor source for registry {regk}") from ex
+            return None
+
+        except regeventing.MissingBlindError as ex:
+            if awaitProof:
+                raise MissingIssuerRegistryProofError(str(ex)) from ex
             return None
 
         # Structurally invalid or misbound TEL evidence fails permanently.
@@ -1590,92 +1654,80 @@ class IpexHandler:
             return None
 
     @staticmethod
+    def _hidesIssuerRegistry(serder):
+        """Report whether a disclosed section hides the issuer registry.
+
+        The ACDC spec lets an Issuer omit the top-level ``rd`` and nest it in
+        the Attribute or Aggregate section instead. Only disclosed sections can
+        be inspected; a compact section or entry gives the verifier no ``rd``.
+        """
+        if serder.sad.get("rd"):
+            return False
+
+        sections = [serder.sad.get("a")]
+
+        # Skip the aggregate root and inspect its disclosed entries.
+        aggregate = serder.sad.get("A")
+        if isinstance(aggregate, list):
+            sections.extend(aggregate[1:])
+        else:
+            sections.append(aggregate)
+
+        return any(isinstance(section, Mapping) and section.get("rd")
+                   for section in sections)
+
+    @staticmethod
     def _presentationRegistries(serder):
-        """Extract disclosed issuee/presentation-registry declarations.
+        """Extract the disclosed Issuee presentation-registry declaration.
 
         Return ``None`` for an unsupported hidden issuer registry or when a
-        registry-backed ACDC hides an attribute or aggregate element that could
-        contain a presentation requirement. A verifier cannot distinguish an
-        omitted requirement from an undisclosed one using only its digest.
+        registry-backed ACDC hides the top-level attribute block that carries
+        the presentation requirement.
         """
+        attribute = serder.sad.get("a")
+
         if not serder.sad.get("rd"):
             # A disclosed inner rd without top-level rd is an unsupported
             # hidden issuer registry, not a presentation registry.
-            attribute = serder.sad.get("a")
             if isinstance(attribute, Mapping) and attribute.get("rd"):
-                return None
-
-            # Apply the same rule to disclosed aggregate entries.
-            aggregate = serder.sad.get("A")
-            sections = aggregate[1:] if isinstance(aggregate, list) else [aggregate]
-            if any(isinstance(section, Mapping) and section.get("rd")
-                   for section in sections):
                 return None
 
             # A genuinely registry-less ACDC has no presentation declaration.
             return []
 
-        # Collect disclosed sections that may declare Issuee registry pairs.
-        sections = []
-
-        # Inspect the attribute section first.
-        attribute = serder.sad.get("a")
-
-        # A blinded attribute section may hide a required declaration.
+        # The presentation signal lives at the top level of the attribute
+        # block, so that block must be disclosed for IPEX to enforce it.
         if isinstance(attribute, str):
             return None
 
-        # Keep a disclosed attribute mapping for declaration scanning.
-        if isinstance(attribute, Mapping):
-            sections.append(attribute)
+        if not isinstance(attribute, Mapping):
+            return []
 
-        # Inspect aggregate sections for additional Issuees.
-        aggregate = serder.sad.get("A")
+        # Both fields are required to select a presentation registry.
+        regk = attribute.get("rd")
+        issuee = attribute.get("i")
+        if not regk or not issuee:
+            return []
 
-        # A blinded aggregate may hide a required declaration.
-        if isinstance(aggregate, str):
+        # Validate both identifiers before trusting the declaration.
+        try:
+            Saider(qb64=regk)
+            Prefixer(qb64=issuee)
+        except Exception:
             return None
 
-        # Skip the aggregate root and inspect its disclosed entries.
-        if isinstance(aggregate, list):
+        return [(issuee, regk)]
 
-            # Every inspected aggregate entry must be a mapping.
-            if any(not isinstance(section, Mapping) for section in aggregate[1:]):
-                return None
-            sections.extend(aggregate[1:])
+    def _verifyPresentationAuthGraph(self, serder, nodes, order, grantors):
+        """Verify registries declared for Grantors in the disclosed DAG."""
 
-        # Support the single disclosed aggregate mapping form.
-        elif isinstance(aggregate, Mapping):
-            sections.append(aggregate)
+        originSaid = order[0]
+        origin = nodes[originSaid]
+        origin = origin["serder"] if isinstance(origin, dict) else origin.serder
 
-        # Preserve unique Issuee and registry declarations in wire order.
-        declarations = []
-        for section in sections:
-
-            # Read the presentation registry and its controlling Issuee.
-            regk = section.get("rd")
-            issuee = section.get("i")
-
-            # Ignore sections that do not declare the complete pair.
-            if not regk or not issuee:
-                continue
-
-            # Validate both identifiers before trusting the declaration.
-            try:
-                Saider(qb64=regk)
-                Prefixer(qb64=issuee)
-            except Exception:
-                return None
-
-            # Deduplicate declarations repeated across disclosed sections.
-            if (issuee, regk) not in declarations:
-                declarations.append((issuee, regk))
-
-        # Return every explicit presentation requirement.
-        return declarations
-
-    def _verifyPresentationAuthGraph(self, serder, nodes, order):
-        """Verify every presentation registry in the DAG."""
+        recipient = serder.ked.get("ri", "")
+        issuance = (serder.pre == origin.israid
+                    and recipient == origin.iseaid)
 
         required = []
 
@@ -1695,15 +1747,24 @@ class IpexHandler:
             if declarations is None:
                 return None
 
-            # Bind each declaration to this node's local proofs.
+            # Keep each declaration with its node-local proof stream.
             for issuee, regk in declarations:
-                # The declaration is the issuer's signal that this Issuee must
-                # authenticate the grant through this node-local registry.
-                required.append((said, issuee, regk, nest))
+                # A declaration applies only when its Issuee participates as a
+                # Grantor in this IPEX.
+                if issuee not in grantors:
+                    continue
+
+                # A direct issuance does not present recipient-targeted nodes
+                # to an unknown third party.
+                if issuance and issuee == recipient:
+                    continue
+
+                required.append((issuee, regk, nest))
 
         # Load the receiver timestamp that freezes registry history.
+        xid = serder.said if serder.ilk == Ilks.xip else serder.ked.get("x", "")
         cache = self.hby.db.kramTMSC.get(
-            keys=(serder.pre, serder.ked.get("x", ""), serder.said))
+            keys=(serder.pre, xid, serder.said))
 
         # A presentation requirement needs a completed KRAM acceptance.
         if required and (cache is None or not cache.rdt):
@@ -1713,7 +1774,7 @@ class IpexHandler:
         tethered = set()
 
         # Vet every declared registry independently.
-        for said, issuee, regk, nest in required:
+        for issuee, regk, nest in required:
             # Resolve the latest disclosed binding as of KRAM acceptance.
             sourceSeals = nest.get("ssts", []) if isinstance(nest, dict) else nest.ssts
             record = self._vetRegistry(regk=regk,
@@ -1739,8 +1800,9 @@ class IpexHandler:
         """Select verified non-sender evidence accepted by this IPEX route.
 
         Exchanger first removes cryptographically invalid attachments.  Grants
-        then apply the stricter IPEX freshness rule against each endorser's
-        current Kever and prefer a valid seal over signatures from the same AID.
+        then require signatures from each endorser's current Kever while keeping
+        perpetually verifiable historical seals, and prefer a valid seal over
+        signatures from the same AID.
         Grants drop unresolved optional evidence after Exchanger requests the
         missing KEL. Other verbs reject foreign, invalid, or unresolved evidence.
         """
@@ -1769,35 +1831,20 @@ class IpexHandler:
                     # Preserve this current transferable endorsement.
                     freshTsgs.append((prefixer, number, diger, sigers))
 
-            # Collect source seals valid against current anchorer state.
-            freshSeals = []
-            for prefixer, number, diger in sourceSeals:
-                # Resolve the anchorer's current verified state.
-                kever = self.hby.db.kevers.get(prefixer.qb64)
-                # Drop unknown anchorers and stale references.
-                if kever is None or number.sn < kever.lastEst.s:
-                    continue
-                # Current establishment references must match lastEst.
-                if number.sn == kever.lastEst.s:
-                    if diger.qb64 != kever.lastEst.d:
-                        continue
-                else:
-                    # Later references may only name interaction events.
-                    event = self.hby.db.evts.get(keys=(prefixer.qb64b, diger.qb64b))
-                    if event is None or event.ilk != Ilks.ixn:
-                        continue
-                # Preserve this fresh source reference.
-                freshSeals.append((prefixer, number, diger))
+            # Exchanger already verified each source seal against the referenced
+            # historical KEL event and this exact grant. A later key rotation does
+            # not invalidate that permanent commitment.
+            validSeals = list(sourceSeals)
 
-            # A valid current seal is the stronger factor for an AID, so do not
+            # A valid seal is the stronger factor for an AID, so do not
             # retain a redundant signature endorsement from that same AID.
-            sealers = {prefixer.qb64 for prefixer, _, _ in freshSeals}
+            sealers = {prefixer.qb64 for prefixer, _, _ in validSeals}
             freshTsgs = [tsg for tsg in freshTsgs if tsg[0].qb64 not in sealers]
             freshCigars = [cigar for cigar in cigars
                            if cigar.verfer.qb64 not in sealers]
 
             # Return only verified factors; unresolved extras are dropped.
-            return freshTsgs, freshCigars, freshSeals
+            return freshTsgs, freshCigars, validSeals
 
         # Reject supplemental evidence on every non-Grant IPEX verb.
         if tsgs or cigars or sourceSeals or invalid or missing:
@@ -1823,6 +1870,19 @@ class IpexHandler:
 
         return None
 
+    def proofEscrowExpired(self, said, *, now):
+        """Check the IPEX deadline and clear auxiliary state at expiry.
+
+        Return None for exchanges that use the Exchanger's signature timeout.
+        """
+        pending = self.auxiliary.grants.get(said) if self.auxiliary is not None else None
+        if pending is None:
+            return None
+        if now <= pending.deadline:
+            return False
+        self.auxiliary.clear(pending.grant)
+        return True
+
     def handle(self, serder, attachments=None, nests=None, sscs=None):
         """Emit a notifier record for an accepted IPEX message.
 
@@ -1838,8 +1898,15 @@ class IpexHandler:
             None
         """
         attrs = serder.ked["a"]
+        if self.auxiliary is not None:
+            self.auxiliary.grants.pop(serder.said, None)
+        if serder.ked["r"] in ("/ipex/admit", "/ipex/spurn"):
+            prior = self.hby.db.exns.get(keys=(serder.ked.get("p", ""),))
+            if prior is not None and prior.ked.get("r") == "/ipex/grant":
+                auxing.clearAuxiliary(self.hby, prior)
+
         self.notifier.add(attrs=dict(
-            r=f"/exn{serder.ked['r']}",
+            r=f"/{serder.ilk}{serder.ked['r']}",
             d=serder.said,
             m=attrs["m"],
         ))
@@ -1867,7 +1934,6 @@ def apply(hab, recp, message, modifiers=None, attrs=None, dt=None, kind=None, gv
     """
     if not recp:
         raise ValueError("recp is required when apply starts a flow")
-    xid = Diger(ser=Noncer().qb64b).qb64
     if attrs is not None and not isinstance(attrs, dict):
         raise TypeError("attrs must be a dict when provided")
 
@@ -1891,10 +1957,9 @@ def apply(hab, recp, message, modifiers=None, attrs=None, dt=None, kind=None, gv
         data["ax"] = ax
 
     # Build the body
-    serder = exchange(
+    serder = exchept(
         sender=hab.pre,
         receiver=recp,
-        xid=xid,
         route="/ipex/apply",
         modifiers=mods,
         stamp=dt,
@@ -1920,13 +1985,15 @@ def offer(hab, message, origin, artifacts=None, apply=None, recp=None, dt=None,
     Parameters:
         hab (Hab): Habitat creating and signing the exchange.
         message (str): Human-readable offer message.
-        origin (Serder | bytes | bytearray | None): Optional origin ACDC node
-            for the offer DAG. When provided, its SAID is copied into
-            ``a.o[0]``. When omitted, the offer may negotiate only through its
-            disclose-path plan.
+        origin (Serder | bytes | bytearray | str | None): Optional ACDC root or
+            root SAID for the offer DAG. When provided, its SAID is copied into
+            ``a.o[0]``. A bare SAID creates a commitment-only Offer and cannot
+            be combined with ``artifacts``. When omitted, the offer may
+            negotiate only through its disclose-path plan.
         artifacts (list[Serder | bytes | bytearray] | None): Optional
-            additional metadata-DAG nodes carried after ``origin``. Passing a
-            list, including ``[]``, means the offer carries a nested DAG.
+            additional ACDC DAG nodes carried after ``origin``. Passing a list,
+            including ``[]``, means the offer carries ``origin`` as a nested
+            ACDC, so an expanded origin provides full disclosure in the Offer.
         apply (Serder | None): Optional prior ``apply`` exchange.
         recp (str | None): Recipient AID. Defaults to the prior ``apply``
             sender; must be supplied directly for an offer-first exchange
@@ -1946,12 +2013,11 @@ def offer(hab, message, origin, artifacts=None, apply=None, recp=None, dt=None,
     # Get the prior event (apply) and the party to address (its sender)
     prior = apply.said if apply is not None else ""
 
-    # If offer is starting the flow, recp must be provided and xid is
-    # generated locally. Otherwise infer both from the prior apply.
+    # If offer is starting the flow, recp must be provided. Otherwise infer
+    # the recipient and transaction ID from the prior apply.
     if apply is None:
         if not recp:
             raise ValueError("recp is required when no prior apply is provided")
-        xid = Diger(ser=Noncer().qb64b).qb64
         receiver = recp
     else:
         if not apply.ked.get("ri", ""):
@@ -1961,11 +2027,7 @@ def offer(hab, message, origin, artifacts=None, apply=None, recp=None, dt=None,
         if recp is not None and recp != apply.ked["i"]:
             raise ValueError("recp does not match prior exchange sender")
         receiver = apply.ked["i"]
-        pxid = apply.ked.get("x", "")
-        if pxid:
-            xid = pxid
-        else:
-            xid = ""
+        xid = apply.said if apply.ilk == Ilks.xip else apply.ked.get("x", "")
     data = dict(attrs) if attrs is not None else {}
     if "ax" in data:
         raise ValueError("use the ax parameter instead of attrs['ax']")
@@ -2006,14 +2068,22 @@ def offer(hab, message, origin, artifacts=None, apply=None, recp=None, dt=None,
         if applyRequiresAnchor and not offerRequiresAnchor:
             raise ValueError("offer must echo the prior apply's anchoring requirement")
 
-    # Offer may either negotiate only via dp, name a metadata root SAID, or
-    # carry a full metadata DAG whose shape mirrors the later grant DAG.
+    # The usual Offer is metadata or partial, but other ACDC variants work too.
     nests = None
     if origin is not None:
-        originSerder = _streamSerder(origin)
-        if originSerder.proto != Protocols.acdc or originSerder.ilk not in DisclosedNodeIlks:
-            raise ValueError("offer origin must identify a disclosed ACDC node")
-        data["o"] = [originSerder.said]
+        if isinstance(origin, str):
+            try:
+                Saider(qb64=origin)
+            except Exception as ex:
+                raise ValueError("offer origin must be a valid ACDC SAID") from ex
+            if artifacts is not None:
+                raise ValueError("a SAID-only offer origin cannot carry artifacts")
+            data["o"] = [origin]
+        else:
+            originSerder = _streamSerder(origin)
+            if originSerder.proto != Protocols.acdc or originSerder.ilk not in DisclosedNodeIlks:
+                raise ValueError("offer origin must identify a disclosed ACDC node")
+            data["o"] = [originSerder.said]
     elif artifacts:
         raise ValueError("offer artifacts require an origin")
 
@@ -2024,24 +2094,29 @@ def offer(hab, message, origin, artifacts=None, apply=None, recp=None, dt=None,
             if artifacts:
                 raise ValueError("offer artifacts require an origin")
         else:
-            nests = [_normalizeNodeStream(origin)]
+            nests = [_normalizeNodeStream(origin, allowAttachments=False)]
             for artifact in artifacts:
-                nests.append(_normalizeNodeStream(artifact))
+                artifactSerder = _streamSerder(artifact)
+                if (artifactSerder.proto != Protocols.acdc or
+                        artifactSerder.ilk not in DisclosedNodeIlks):
+                    raise ValueError("offer artifacts must identify disclosed ACDC nodes")
+                nests.append(_normalizeNodeStream(artifact,
+                                                  allowAttachments=False))
 
     # Build the body
-    serder = exchange(
-        sender=hab.pre,
-        receiver=receiver,
-        xid=xid,
-        prior=prior,
-        route="/ipex/offer",
-        modifiers=mods,
-        stamp=dt,
-        attributes=data,
-        pvrsn=Vrsn_2_0,
-        gvrsn=gvrsn if gvrsn is not None else Vrsn_2_0,
-        kind=kind if kind is not None else hab.kever.serder.kind,
-    )
+    kwa = dict(sender=hab.pre,
+               receiver=receiver,
+               route="/ipex/offer",
+               modifiers=mods,
+               stamp=dt,
+               attributes=data,
+               pvrsn=Vrsn_2_0,
+               gvrsn=gvrsn if gvrsn is not None else Vrsn_2_0,
+               kind=kind if kind is not None else hab.kever.serder.kind)
+    if apply is None:
+        serder = exchept(**kwa)
+    else:
+        serder = exchange(xid=xid, prior=prior, **kwa)
 
     atc = bytearray(_sign(hab=hab, serder=serder, nests=nests, gvrsn=gvrsn))
     del atc[:serder.size]
@@ -2072,11 +2147,7 @@ def agree(hab, message, offer, recp=None, dt=None, kind=None, gvrsn=None):
     if recp is not None and recp != offer.ked["i"]:
         raise ValueError("recp does not match prior exchange sender")
     receiver = offer.ked["i"]
-    pxid = offer.ked.get("x", "")
-    if pxid:
-        xid = pxid
-    else:
-        xid = ""
+    xid = offer.said if offer.ilk == Ilks.xip else offer.ked.get("x", "")
 
     data = dict(m=message)
     
@@ -2130,8 +2201,8 @@ def grant(hab, recp, message, origin=None, artifacts=None, agree=None,
         modifiers (dict | None): Query-section fields. A prior-linked Grant
             defaults to an empty ``dp`` ditto. A bare one-node Grant derives a
             root-presence plan; a multi-node Grant requires an explicit plan.
-        endorsers (list[Hab] | None): Additional local grantors that sign the
-            grant. The sender remains the KRAM-authenticated outer sender.
+        endorsers (list[Hab] | None): Additional local AIDs that sign the Grant.
+            The sender remains the Discloser and KRAM-authenticated outer sender.
         anchorers (list[Hab] | None): Explicit local AIDs that KEL-anchor the
             grant. None preserves the truthy-``ax`` sender-anchor default; an
             empty list leaves anchoring to a presentation registry.
@@ -2150,7 +2221,6 @@ def grant(hab, recp, message, origin=None, artifacts=None, agree=None,
     if previous is None:
         if not recp:
             raise ValueError("recp is required when no prior exchange is provided")
-        xid = Diger(ser=Noncer().qb64b).qb64
     else:
         if not previous.ked.get("ri", ""):
             raise ValueError("prior exchange has no explicit receiver")
@@ -2158,11 +2228,7 @@ def grant(hab, recp, message, origin=None, artifacts=None, agree=None,
             raise ValueError("sender does not match prior exchange receiver")
         if recp != previous.ked["i"]:
             raise ValueError("recp does not match prior exchange sender")
-        pxid = previous.ked.get("x", "")
-        if pxid:
-            xid = pxid
-        else:
-            xid = ""
+        xid = previous.said if previous.ilk == Ilks.xip else previous.ked.get("x", "")
     data = dict(attrs) if attrs is not None else {}
     if "ax" in data:
         raise ValueError("use the ax parameter instead of attrs['ax']")
@@ -2232,19 +2298,19 @@ def grant(hab, recp, message, origin=None, artifacts=None, agree=None,
         for artifact in artifacts:
             nests.append(_normalizeNodeStream(artifact))
 
-    serder = exchange(
-        sender=hab.pre,
-        receiver=recp,
-        xid=xid,
-        prior=prior,
-        route="/ipex/grant",
-        modifiers=mods,
-        stamp=dt,
-        attributes=data,
-        pvrsn=Vrsn_2_0,
-        gvrsn=gvrsn if gvrsn is not None else Vrsn_2_0,
-        kind=kind if kind is not None else hab.kever.serder.kind,
-    )
+    kwa = dict(sender=hab.pre,
+               receiver=recp,
+               route="/ipex/grant",
+               modifiers=mods,
+               stamp=dt,
+               attributes=data,
+               pvrsn=Vrsn_2_0,
+               gvrsn=gvrsn if gvrsn is not None else Vrsn_2_0,
+               kind=kind if kind is not None else hab.kever.serder.kind)
+    if previous is None:
+        serder = exchept(**kwa)
+    else:
+        serder = exchange(xid=xid, prior=prior, **kwa)
     # Preserve None as the signal for default sender anchoring.
     explicitAnchorers = None if anchorers is None else list(anchorers)
 
@@ -2268,13 +2334,20 @@ def grant(hab, recp, message, origin=None, artifacts=None, agree=None,
                           endorsers=endorsers,
                           anchorers=explicitAnchorers,
                           gvrsn=gvrsn))
-    # Return attachments separately from the immutable EXN body.
+    # Return attachments separately from the immutable exchange body.
     del atc[:serder.size]
     return serder, atc
 
 
-def admit(hab, message, grant, recp=None, dt=None, kind=None, gvrsn=None):
+def admit(hab, message, grant, recp=None, dt=None, kind=None, gvrsn=None, *,
+          blinders=(), returnStates=False):
     """Create a signed V2 IPEX ``admit`` exchange.
+
+    A Grant with disclosures must be locally accepted. Verify each disclosed
+    issuer registry against the local TEL before signing, and require issued
+    state for newly issued credentials. The local TEL must include updates
+    disclosed in a retained unblind reply. For presentations the caller
+    chooses whether to admit the verified state.
 
     Parameters:
         hab (Hab): Habitat creating and signing the exchange.
@@ -2285,10 +2358,17 @@ def admit(hab, message, grant, recp=None, dt=None, kind=None, gvrsn=None):
         dt (str | None): Optional RFC-3339 timestamp override.
         kind (str | None): Optional serialization kind override.
         gvrsn (Versionage | None): Optional CESR genus version override.
+        blinders (Iterable[Blinder]): Locally unblinded registry state blocks,
+            for example after in-band or out-of-band key agreement. Received
+            auxiliary unblinding replies supply their proofs automatically.
+        returnStates (bool): Include the final verified registry states in the
+            result, keyed by disclosed ACDC SAID.
 
     Returns:
-        tuple[Serder, bytearray]: Outer exchange serder and detached attachment
-            bytes for the signed V2 stream.
+        tuple: Outer exchange serder and detached attachment bytes. When
+            ``returnStates`` is True, the third item is a dict of ACDC SAIDs to
+            RegStateRecords verified against the local TEL and KEL. A newer
+            update verified using auxiliary proof determines the returned state.
     """
     if not grant.ked.get("ri", ""):
         raise ValueError("prior exchange has no explicit receiver")
@@ -2296,12 +2376,59 @@ def admit(hab, message, grant, recp=None, dt=None, kind=None, gvrsn=None):
         raise ValueError("sender does not match prior exchange receiver")
     if recp is not None and recp != grant.ked["i"]:
         raise ValueError("recp does not match prior exchange sender")
+
+    states = {}
+
+    origins = grant.ked["a"].get("o")
+    if origins:
+        blinders = tuple(blinders)
+        if any(not isinstance(proof, Blinder) for proof in blinders):
+            raise ValidationError("Admit blinders must be Blinder instances")
+
+        # Give a pending Grant a chance to use the available auxiliary proofs.
+        auxiliary = getattr(hab.kvy.queryHandler, "__self__", None)
+        handler = None
+        if isinstance(auxiliary, auxing.AuxiliaryHandler) and auxiliary.exc is not None:
+            handler = auxiliary.exc.routes["/ipex/grant"]
+            auxiliary.retryGrant(grant, blinders=blinders)
+            store = handler.rgy.store if handler.rgy is not None else None
+            try:
+                supplemental = auxiliary.issuerBlinders(grant, extra=blinders, store=store)
+            except MissingChainError as ex:
+                raise ValidationError(str(ex)) from ex
+
+        # Use the accepted Grant's disclosures to verify the current registry states.
+        stored = hab.db.exns.get(keys=(grant.said,))
+        if stored is None or stored.raw != grant.raw:
+            raise ValidationError("Admit requires a locally accepted Grant and its disclosed credentials")
+
+        nests = loadParsedNestedSubstreams(hab, grant.said)
+        if not nests or not nests[0].serder.compare(origins[0]):
+            raise ValidationError("Admit requires the Grant's disclosed credentials")
+
+        origin = nests[0].serder
+        issuance = origin.israid == grant.pre and origin.iseaid == hab.pre
+        for nest in nests:
+            acdc = nest.serder
+            if not acdc.regid:
+                continue
+            record = None
+            if handler is not None:
+                try:
+                    record = handler._vetRegistry(
+                        regk=acdc.regid, target=acdc.said, acdc=acdc,
+                        proofs=handler._blindProofs(nest, extra=supplemental))
+                except MissingChainError as ex:
+                    raise ValidationError(f"Admit requires verified state for registry {acdc.regid}") from ex
+            if record is None:
+                raise ValidationError(f"Admit requires verified state for registry {acdc.regid}")
+
+            if (issuance and acdc.israid == grant.pre and acdc.iseaid == hab.pre and record.state != "issued"):
+                raise InvalidCredentialStateError(f"Admit requires issued state for {acdc.said}")
+            states[acdc.said] = record
+
     receiver = grant.ked["i"]
-    pxid = grant.ked.get("x", "")
-    if pxid:
-        xid = pxid
-    else:
-        xid = ""
+    xid = grant.said if grant.ilk == Ilks.xip else grant.ked.get("x", "")
     grantAx = grant.ked.get("a", {}).get("ax", [False])
     grantRequiresAnchor = grantAx[0] is True
     data = dict(m=message)
@@ -2323,6 +2450,8 @@ def admit(hab, message, grant, recp=None, dt=None, kind=None, gvrsn=None):
     atc = bytearray(_sign(hab=hab, serder=serder,
                           anchor=grantRequiresAnchor, gvrsn=gvrsn))
     del atc[:serder.size]
+    if returnStates:
+        return serder, atc, states
     return serder, atc
 
 
@@ -2352,11 +2481,7 @@ def spurn(hab, message, spurned, recp=None, dt=None, kind=None, gvrsn=None):
     if recp is not None and recp != spurned.ked["i"]:
         raise ValueError("recp does not match prior exchange sender")
     receiver = spurned.ked["i"]
-    pxid = spurned.ked.get("x", "")
-    if pxid:
-        xid = pxid
-    else:
-        xid = ""
+    xid = spurned.said if spurned.ilk == Ilks.xip else spurned.ked.get("x", "")
     serder = exchange(
         sender=hab.pre,
         receiver=receiver,
@@ -2374,7 +2499,7 @@ def spurn(hab, message, spurned, recp=None, dt=None, kind=None, gvrsn=None):
     return serder, atc
 
 
-def loadHandlers(hby, exc, notifier, rgy=None):
+def loadHandlers(hby, exc, notifier, rgy=None, *, grantProofTimeout=None):
     """Register handlers for the six V2 IPEX verb routes.
 
     Parameters:
@@ -2383,13 +2508,27 @@ def loadHandlers(hby, exc, notifier, rgy=None):
         notifier: Notifier-like object passed through to each handler.
         rgy (Regery | None): Optional local registry manager reused by every
             IPEX handler for verifier-side registry proof checks.
+        grantProofTimeout (timedelta | None): How long an authenticated Grant
+            can wait for issuer registry proof. Defaults to exc.delta.
 
     Returns:
-        None
+        AuxiliaryHandler: Runtime handler for auxiliary IPEX messages.
     """
+    grantProofTimeout = exc.delta if grantProofTimeout is None else grantProofTimeout
+    if not isinstance(grantProofTimeout, timedelta) or grantProofTimeout <= timedelta(0):
+        raise ValueError("Grant proof timeout must be a positive timedelta")
+
     exc.addHandler(IpexHandler(resource="/ipex/apply", hby=hby, notifier=notifier, rgy=rgy))
     exc.addHandler(IpexHandler(resource="/ipex/offer", hby=hby, notifier=notifier, rgy=rgy))
     exc.addHandler(IpexHandler(resource="/ipex/agree", hby=hby, notifier=notifier, rgy=rgy))
-    exc.addHandler(IpexHandler(resource="/ipex/grant", hby=hby, notifier=notifier, rgy=rgy))
+    grantHandler = IpexHandler(resource="/ipex/grant", hby=hby, notifier=notifier, rgy=rgy)
+    exc.addHandler(grantHandler)
     exc.addHandler(IpexHandler(resource="/ipex/admit", hby=hby, notifier=notifier, rgy=rgy))
     exc.addHandler(IpexHandler(resource="/ipex/spurn", hby=hby, notifier=notifier, rgy=rgy))
+
+    # Auxiliary qry/rpy messages remain outside the hash-chained IPEX log.
+    auxiliary = auxing.loadAuxiliaryHandlers(hby=hby)
+    auxiliary.exc = exc
+    auxiliary.grantProofTimeout = grantProofTimeout
+    grantHandler.auxiliary = auxiliary
+    return auxiliary

@@ -31,7 +31,7 @@ from os.path import splitext
 from setuptools import find_packages, setup
 setup(
     name='keri',
-    version='2.1.0-dev1',  # also change in src/keri/__init__.py
+    version='2.1.0-dev3',  # also change in src/keri/__init__.py
     license='Apache Software License 2.0',
     description='Key Event Receipt Infrastructure',
     long_description="KERI Decentralized Key Management Infrastructure",
@@ -70,44 +70,40 @@ setup(
     ],
     python_requires='~=3.14.0',
     install_requires=[
-                        'lmdb==2.3.0',
-                        'pysodium==0.7.18',
-                        'blake3==1.0.9',
-                        'msgpack==1.2.2',
-                        'cbor2==6.1.4',
-                        'multidict==6.8.0',
+                        'lmdb==3.0.0',
+                        'pysodium==0.7.19',
+                        'blake3==1.0.12',
+                        'msgpack==1.2.4',
+                        'cbor2==6.3.0',
+                        'multidict==7.2.1',
                         'ordered-set==4.1.0',
                         # hio before ioflo/hio#162 leaks its mkdtemp root on every temp Filer
-                        # whose path is a directory: Filer._clearPath removes only the tail of
-                        # .path, and the root tempfile.mkdtemp created is never stored on the
-                        # instance, so every Baser/Keeper/Configer/Reger/Mailboxer opened with
-                        # temp=True strands an empty keri_*_test skeleton in /tmp for the life of
-                        # the box. hio 0.7.20 on PyPI does NOT carry the fix (its filing.py is
-                        # 7b0350ea's minus #162), so the stack pins the bakobo fork's
-                        # bakobo/stack branch, which is #162 plus HTTP body-size limits.
-                        # tests/db/test_temp_root.py fails the day this regresses. Revert to a
-                        # version constraint once a PyPI release carries both.
-                        'hio @ git+https://github.com/bakobo/hio@f818517b4bac749fda17bff3ed504962df6c99c2',
+                        # whose path is a directory; #162 is in PyPI's 0.7.24, which upstream
+                        # keripy now pins. The stack still pins the bakobo fork's bakobo/stack
+                        # branch, which is 0.7.24 plus HTTP request- and response-body limits
+                        # (bakobo/hio#1) that this fork's body-reading routes depend on. Revert to
+                        # a version constraint once a PyPI release carries the limits.
+                        'hio @ git+https://github.com/bakobo/hio@5a7f0066a91a7ad4ae66a276763e2d26351baced',
                         'multicommand==1.0.0',
                         'jsonschema==4.26.0',
-                        'falcon==4.3.1',
+                        'falcon==4.4.0',
                         'hjson==3.1.0',
-                        'PyYaml==6.0.3',
-                        'apispec==6.10.0',
+                        'PyYaml==6.0.4',
+                        'apispec==6.10.1',
                         'mnemonic==0.21',
-                        'PrettyTable==3.18.0',
+                        'PrettyTable==3.19.0',
                         'http_sfv==0.9.9',
-                        'cryptography==50.0.1',
-                        'semver==3.0.4',
+                        'cryptography==51.0.1',
+                        'semver==3.2.1',
                         'qrcode==8.2',
                         'sortedcontainers==2.4.0',
-                        'setuptools==84.0.0',
+                        'setuptools==84.2.1',
                         'wheel==0.48.0',
     ],
     extras_require={
         'test': [
-            'coverage==7.16.0',
-            'pytest==9.1.1',
+            'coverage==7.18.0',
+            'pytest==9.2.0',
             'pytest-cov==7.1.0',
             'pytest-shell==0.3.2',
             'pytest-xdist==3.8.0',

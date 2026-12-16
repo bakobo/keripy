@@ -16,9 +16,14 @@ import tempfile
 from keri.db import Baser
 
 
-def mkdtempRoot(path):
-    """Return the directory directly under the temp directory that holds path."""
-    tmp = os.path.realpath(tempfile.gettempdir())
+def mkdtempRoot(path, head=None):
+    """Return the directory directly under the temp head directory that holds path.
+
+    head defaults to tempfile.gettempdir(), but a temp database makes its root under
+    its own TempHeadDir, which keri.db.dbing sets to /tmp on macOS, where
+    gettempdir() is a per-user /var/folders directory instead.
+    """
+    tmp = os.path.realpath(head if head is not None else tempfile.gettempdir())
     path = os.path.realpath(path)
     while os.path.dirname(path) != tmp:
         parent = os.path.dirname(path)
@@ -29,7 +34,7 @@ def mkdtempRoot(path):
 
 def test_temp_baser_removes_its_mkdtemp_root_on_close():
     baser = Baser(name="temproot", temp=True, reopen=True)
-    root = mkdtempRoot(baser.path)
+    root = mkdtempRoot(baser.path, head=baser.TempHeadDir)
     assert os.path.basename(root).startswith(baser.TempPrefix)
     assert os.path.exists(root)
 

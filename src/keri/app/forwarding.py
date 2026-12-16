@@ -226,45 +226,14 @@ class Poster(doing.DoDoer):
         witer.msgs.append(bytearray(msg))  # make a copy
         self.extend([witer])
 
-        while not witer.idle:
-            _ = (yield self.tock)
+        try:
+            while not witer.idle:
+                yield self.tock
+        finally:
+            self.remove([witer])
 
     def forwardToWitness(self, hab, ends, recp, serder, atc, topic):
-        # If we are one of the mailboxes, just store locally in mailbox
-        owits = oset(ends.keys())
-        if self.mbx and owits.intersection(hab.prefixes):
-            msg = bytearray(serder.raw)
-            if atc is not None:
-                msg.extend(atc)
-            self.mbx.storeMsg(topic=f"{recp}/{topic}".encode("utf-8"), msg=msg)
-            return
-
-        # Its not us, randomly select a mailbox and forward it on
-        mbx, mailbox = random.choice(list(ends.items()))
-        msg = bytearray()
-        msg.extend(introduce(hab, mbx, gvrsn=self.version))
-        # create the forward message with payload embedded at `a` field
-
-        evt = bytearray(serder.raw)
-        evt.extend(atc)
-        fwd, atc = specialExchange(sender=hab.pre,
-                                   route='/fwd',
-                                   modifiers=dict(pre=recp, topic=topic),
-                                   attributes={},
-                                   embeds=dict(evt=evt),
-                                   version=Vrsn_1_0, kind=self.kind)
-        ims = hab.endorse(serder=fwd, last=False, framed=True, gvrsn=self.version)
-
-        # Transpose the signatures to point to the new location
-        witer = messengerFrom(hab=hab, pre=mbx, urls=mailbox)
-        msg.extend(ims)
-        msg.extend(atc)
-
-        witer.msgs.append(bytearray(msg))  # make a copy
-        self.extend([witer])
-
-        while not witer.idle:
-            _ = (yield self.tock)
+        yield from self.forward(hab, ends, recp, serder, atc, topic)
 
 
 class StreamPoster:
@@ -590,7 +559,7 @@ def introduce(hab, wit, gvrsn=None):
 
     iserder = hab.kever.serder
     witPrefixer = Prefixer(qb64=wit)
-    dgkey = dgKey(wit, iserder.said)
+    dgkey = dgKey(hab.pre, iserder.said)
     #decide if need to send our inception before sending receipt
     # to remote pre of receipted event so it can process our key state
     # to verify local signatures on our receipt. Need to send
@@ -604,16 +573,16 @@ def introduce(hab, wit, gvrsn=None):
                 #found = True  # yes so don't pre-send own inception
 
         # alt find in vrcsNew as preliminary to replace
-        topkeys = (wit, iserder.said)
-        for keys, siger in hab.db.vrc.getTopItemIter(keys=topkeys):
+        topkeys = (hab.pre, iserder.said)
+        for keys, siger in hab.db.vrcs.getTopItemIter(keys=topkeys):
             epre, edig, rpre, rsnh, rdig = keys  # expand keys tuple
-            if rpre == hab.pre:
+            if rpre == wit:
                 found = True  # yes so don't pre-send own inception
                 break
 
     else:  # find if already rcts of own icp
         for prefixer, cigar in hab.db.rcts.getIter(dgkey):
-            if prefixer.qb64.startswith(hab.pre):
+            if prefixer.qb64 == wit:
                 found = True  # yes so don't pre-send own inception
                 break
 

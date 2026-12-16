@@ -98,9 +98,9 @@ def klasify(sers: Iterable, klases: Iterable, args: Iterable = None):
 
 
 class NonStringIterable(metaclass=ABCMeta):
+    """Allows isinstance check for iterable that is not a string
+    if isinstance(x, NonStringIterable):
     """
-    Allows isinstance check for iterable that is not a string
-    if isinstance(x, NonStringIterable):"""
     @classmethod
     def __subclasshook__(cls, C):
         if cls is NonStringIterable:
@@ -110,9 +110,9 @@ class NonStringIterable(metaclass=ABCMeta):
 
 
 class NonStringSequence(metaclass=ABCMeta):
+    """Allows isinstance check for sequence that is not a string
+    if isinstance(x, NonStringSequence):
     """
-    Allows isinstance check for sequence that is not a string
-    if isinstance(x, NonStringSequence):"""
     @classmethod
     def __subclasshook__(cls, C):
         if cls is NonStringSequence:
@@ -122,26 +122,34 @@ class NonStringSequence(metaclass=ABCMeta):
 
 
 def isNonStringIterable(obj):
-    """
+    """Future proof way that is compatible with both Python3 and Python2 to check
+    for non string iterables.
+
     Returns:
         (bool): True if obj is non-string iterable, False otherwise
 
-    Future proof way that is compatible with both Python3 and Python2 to check
-    for non string iterables.
-
-    Faster way that is less future proof
-    return (hasattr(x, '__iter__') and not isinstance(x, (str, bytes)))"""
+    An alternate faster way that is less future proof
+    return (hasattr(x, '__iter__') and not isinstance(x, (str, bytes)))
+    """
     return (not isinstance(obj, (str, bytes)) and isinstance(obj, Iterable))
 
 
 def isNonStringSequence(obj):
-    """
+    """Future proof way that is compatible with both Python3 and Python2 to check
+    for non string sequences.
+
     Returns:
         True if obj is non-string sequence, False otherwise
-
-    Future proof way that is compatible with both Python3 and Python2 to check
-    for non string sequences."""
+    """
     return (not isinstance(obj, (str, bytes)) and isinstance(obj, Sequence))
+
+
+def isNamedtuple(obj) -> bool:
+    """Returns True if obj is a namedtuple subclass else False"""
+
+    return (isinstance(obj, tuple) and
+            hasattr(obj, '_fields') and
+            isinstance(obj._fields, tuple))
 
 
 def extractElementValues(element, values):
@@ -199,6 +207,28 @@ DTS_BASE_1 = "2021-01-01T00:00:01.000000+00:00"
 DTS_BASE_2 = "2021-01-01T00:01:00.000000+00:00"
 DTS_BASE_3 = "2021-01-01T01:00:00.000000+00:00"
 
+# Statutory Legal Date
+LDREX0 = (r'(?P<year0>[0-9]{4})-(?P<month0>[0-9]{2})-(?P<day0>[0-9]{2})\Z')
+LDREX1 = (r'__(?P<year1>[0-9]{4})(?P<month1>[0-9]{2})(?P<day1>[0-9]{2})\Z')
+LDREX2 = (r'(?P<year2>[0-9]{4})(?P<month2>[0-9]{2})(?P<day2>[0-9]{2})\Z')
+LDREX = LDREX0 + r'|' + LDREX1 + r'|' + LDREX2
+Reld = re.compile(LDREX)
+# three formats  2026-12-01, __20261201, 20261201
+#match = Reld.match("20261201")
+#match.groupdict()
+#{
+    #'year0': None,
+    #'month0': None,
+    #'day0': None,
+    #'year1': None,
+    #'month1': None,
+    #'day1': None,
+    #'year2': '2026',
+    #'month2': '12',
+    #'day2': '01'
+#}
+
+
 
 def nowUTC():
     """
@@ -208,21 +238,20 @@ def nowUTC():
 
 
 def nowIso8601():
-    """
-    Returns time now in RFC-3339 profile of ISO 8601 format.
+    """Returns time now in RFC-3339 profile of ISO 8601 format.
     use now(timezone.utc)
 
     YYYY-MM-DDTHH:MM:SS.ffffff+HH:MM[:SS[.ffffff]]
     .strftime('%Y-%m-%dT%H:%M:%S.%f%z')
     '2020-08-22T17:50:09.988921+00:00'
     Assumes TZ aware
-    For nanosecond use instead attotime or datatime64 in pandas or numpy"""
+    For nanosecond use instead attotime or datatime64 in pandas or numpy
+    """
     return (nowUTC().isoformat(timespec='microseconds'))
 
 
 def toIso8601(dt=None):
-    """
-    Returns str datetime dt in RFC-3339 profile of ISO 8601 format.
+    """Returns str datetime dt in RFC-3339 profile of ISO 8601 format.
     Converts datetime object dt to ISO 8601 formt
     If dt is missing use now(timezone.utc)
 
@@ -230,7 +259,8 @@ def toIso8601(dt=None):
     .strftime('%Y-%m-%dT%H:%M:%S.%f%z')
     '2020-08-22T17:50:09.988921+00:00'
     Assumes TZ aware
-    For nanosecond use instead attotime or datatime64 in pandas or numpy"""
+    For nanosecond use instead attotime or datatime64 in pandas or numpy
+    """
     if dt is None:
         dt = nowUTC()  # make it aware
 
@@ -238,17 +268,17 @@ def toIso8601(dt=None):
 
 
 def fromIso8601(dts):
-    """
-    Returns datetime object from RFC-3339 profile of ISO 8601 format str or bytes.
+    """Returns datetime object from RFC-3339 profile of ISO 8601 format str or bytes.
     Converts dts from ISO 8601 format to datetime object
 
     YYYY-MM-DDTHH:MM:SS.ffffff+HH:MM[:SS[.ffffff]]
     .strftime('%Y-%m-%dT%H:%M:%S.%f%z')
     '2020-08-22T17:50:09.988921+00:00'
     Assumes TZ aware
-    For nanosecond use instead attotime or datatime64 in pandas or numpy"""
+    For nanosecond use instead attotime or datatime64 in pandas or numpy
+    """
     if hasattr(dts, "decode"):
-        dts = dts.decode("utf-8")
+        dts = dts.decode()
     return (datetime.datetime.fromisoformat(dts))
 
 

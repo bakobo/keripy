@@ -2,6 +2,7 @@
 """
 keri.core.coring module
 """
+import datetime
 import json
 from collections import namedtuple
 from collections.abc import Sequence, Mapping
@@ -20,6 +21,9 @@ import hashlib
 from cryptography import exceptions
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, utils
+from cryptography.hazmat.primitives.asymmetric import ed448
+from cryptography.hazmat.primitives.asymmetric import mldsa
+
 
 from ..kering import (EmptyMaterialError, RawMaterialError, SoftMaterialError,
                       InvalidCodeError, InvalidSoftError, InvalidCodeSizeError,
@@ -33,8 +37,8 @@ from ..kering import (EmptyMaterialError, RawMaterialError, SoftMaterialError,
 
 from ..help import (sceil, isNonStringIterable, isNonStringSequence,
                     intToB64, b64ToInt, decodeUtf8, codeB64ToB2, nabSextets,
-                    codeB2ToB64, Reb64, Reatt, Repath,
-                    nowIso8601, fromIso8601)
+                    codeB2ToB64, Reld, Reb64, Reatt, Repath,
+                    nowIso8601, fromIso8601, toIso8601)
 
 DSS_SIG_MODE = "fips-186-3"
 ECDSA_256r1_SEEDBYTES = 32
@@ -243,8 +247,8 @@ class MatterCodex:
     SHA3_256:             str = 'H'  # SHA3 256 bit digest self-addressing derivation.
     SHA2_256:             str = 'I'  # SHA2 256 bit digest self-addressing derivation.
     ECDSA_256k1_Seed:     str = 'J'  # ECDSA secp256k1 256 bit random Seed for private key
-    Ed448_Seed:           str = 'K'  # Ed448 448 bit random Seed for private key
-    X448:                 str = 'L'  # X448 public encryption key, converted from Ed448
+    X448_Seed:            str = 'K'  # X448 56 byte 448 bit random Seed to derive shared en/decypt key
+    X448:                 str = 'L'  # X448 56 byte 448 bit public key to derive shared en/decypt key
     Short:                str = 'M'  # Short 2 byte b2 number
     Big:                  str = 'N'  # Big 8 byte b2 number
     X25519_Private:       str = 'O'  # X25519 private decryption key/seed, may be converted from Ed25519
@@ -276,26 +280,48 @@ class MatterCodex:
     Tag6:                 str = '0M'  # Tag6 6 B64 encoded chars for special values
     Tag9:                 str = '0N'  # Tag9 9 B64 encoded chars + 1 prepad for special values
     Tag10:                str = '0O'  # Tag10 10 B64 encoded chars for special values
+    ECDSA_384r1N:         str = '0P'  # ECDSA secp384r1 49 Byte verification key non-transferable, basic derivation.
+    ECDSA_384r1:          str = '0Q'  # ECDSA secp384r1 49 Byte verification or encryption key transferable, basic derivation.
+    ECDSA_521r1N:         str = '0R'  # ECDSA secp521r1 67 Byte verification key non-transferable, basic derivation.
+    ECDSA_521r1:          str = '0S'  # ECDSA secp521r1 67 Byte verification or encryption key transferable, basic derivation.
+    LegalDate:            str = '0T'  # Legal Date in either full-date YYYY-MM-DD or extensible date __YYYYMMDD format.
     ECDSA_256k1N:         str = '1AAA'  # ECDSA secp256k1 verification key non-transferable, basic derivation.
     ECDSA_256k1:          str = '1AAB'  # ECDSA public verification or encryption key, basic derivation
-    Ed448N:               str = '1AAC'  # Ed448 non-transferable prefix public signing verification key. Basic derivation.
-    Ed448:                str = '1AAD'  # Ed448 public signing verification key. Basic derivation.
+    Ed448N:               str = '1AAC'  # Ed448 57 Byte non-transferable public signing verification key. Basic derivation.
+    Ed448:                str = '1AAD'  # Ed448 57 Byte public signing verification key. Basic derivation.
     Ed448_Sig:            str = '1AAE'  # Ed448 signature. Self-signing derivation.
     Tag4:                 str = '1AAF'  # Tag4 4 B64 encoded chars for special values
     DateTime:             str = '1AAG'  # Base64 custom encoded 32 char ISO-8601 DateTime
     X25519_Cipher_Salt:   str = '1AAH'  # X25519 sealed box 100 char qb64 Cipher of 24 char qb64 Salt
     ECDSA_256r1N:         str = '1AAI'  # ECDSA secp256r1 verification key non-transferable, basic derivation.
     ECDSA_256r1:          str = '1AAJ'  # ECDSA secp256r1 verification or encryption key, basic derivation
-    Null:                 str = '1AAK'  # Null None or empty value
+    Null:                 str = '1AAK'  # Null or None
     No:                   str = '1AAL'  # No Falsey Boolean value
     Yes:                  str = '1AAM'  # Yes Truthy Boolean value
     Tag8:                 str = '1AAN'  # Tag8 8 B64 encoded chars for special values
     Escape:               str = '1AAO'  # Escape code for escaping special map fields
     Empty:                str = '1AAP'  # Empty value for Nonce, UUID, or related fields
+    Ed448_Seed:           str = '1AAQ'  # Ed448 57 Byte private key seed
+    ECDSA_384r1_Seed:     str = '1AAR'  # ECDSA secp384r1 384 bit 48 byte random Seed for private key
+    ECDSA_384r1_Sig:      str = '1AAS'  # ECDSA secp384r1 96 byte signature.
+    ECDSA_521r1_Seed:     str = '1AAT'  # ECDSA secp521r1 521 bit 66 byte random Seed for private key
+    ECDSA_521r1_Sig:      str = '1AAU'  # ECDSA secp521r1 132 byte signature.
+    MLDSA_65_Sig:         str = '1AAV'  # MLDSA_65 3309 byte signature.
+    MLDSA_87N:            str = '1AAW'  # MLDSA_87 2592 Byte public key non-transferable.
+    MLDSA_87:             str = '1AAX'  # MLDSA_87 3309 2592 Byte public key transferable.
     TBD0S:                str = '1__-'  # Testing purposes only, fixed special values with non-empty raw lead size 0
     TBD0:                 str = '1___'  # Testing purposes only, fixed with lead size 0
+    MLDSA_44_Seed:        str = '2AAA'  # MLDSA_44 32 Byte private key seed with lead size 1
+    MLDSA_44_Sig:         str = '2AAB'  # MLDSA_44 2420 Byte signature with lead size 1
+    MLDSA_65_Seed:        str = '2AAC'  # MLDSA_65 32 Byte private key seed with lead size 1
+    MLDSA_65N:            str = '2AAD'  # MLDSA_65 1952 Byte public key non-transferable with lead size 1
+    MLDSA_65:             str = '2AAE'  # MLDSA_65 1952 Byte public key transferable with lead size 1
+    MLDSA_87_Seed:        str = '2AAF'  # MLDSA_87 32 Byte private key seed with lead size 1
     TBD1S:                str = '2__-'  # Testing purposes only, fixed special values with non-empty raw lead size 1
     TBD1:                 str = '2___'  # Testing purposes only, fixed with lead size 1
+    MLDSA_44N:            str = '3AAA'  # MLDSA_44 1312 Byte public key non-transferable with lead size 2
+    MLDSA_44:             str = '3AAB'  # MLDSA_44 1312 Byte public key transferable with lead size 2
+    MLDSA_87_Sig:         str = '3AAC'  # MLDSA_87 4627 Byte signature with lead size 2
     TBD2S:                str = '3__-'  # Testing purposes only, fixed special values with non-empty raw lead size 2
     TBD2:                 str = '3___'  # Testing purposes only, fixed with lead size 2
     StrB64_L0:            str = '4A'  # String Base64 only lead size 0
@@ -600,13 +626,22 @@ class PreCodex:
     Blake2b_512:   str = '0E'  # Blake2b 512 bit digest self-addressing derivation.
     SHA3_512:      str = '0F'  # SHA3 512 bit digest self-addressing derivation.
     SHA2_512:      str = '0G'  # SHA2 512 bit digest self-addressing derivation.
+    ECDSA_384r1N:  str = '0P'  # ECDSA secp384r1 49 Byte verification key non-transferable, basic derivation.
+    ECDSA_384r1:   str = '0Q'  # ECDSA secp384r1 49 Byte verification or encryption key transferable, basic derivation.
+    ECDSA_521r1N:  str = '0R'  # ECDSA secp521r1 67 Byte verification key non-transferable, basic derivation.
+    ECDSA_521r1:   str = '0S'  # ECDSA secp521r1 67 Byte verification or encryption key transferable, basic derivation.
     ECDSA_256k1N:  str = '1AAA'  # ECDSA secp256k1 verification key non-transferable, basic derivation.
     ECDSA_256k1:   str = '1AAB'  # ECDSA public verification or encryption key, basic derivation
     Ed448N:        str = '1AAC'  # Ed448 verification key non-transferable, basic derivation.
     Ed448:         str = '1AAD'  # Ed448 verification key, basic derivation.
-    Ed448_Sig:     str = '1AAE'  # Ed448 signature. Self-signing derivation.
     ECDSA_256r1N:  str = "1AAI"  # ECDSA secp256r1 verification key non-transferable, basic derivation.
     ECDSA_256r1:   str = "1AAJ"  # ECDSA secp256r1 verification or encryption key, basic derivation
+    MLDSA_87N:     str = '1AAW'  # MLDSA_87 2592 Byte public key non-transferable.
+    MLDSA_87:      str = '1AAX'  # MLDSA_87 3309 2592 Byte public key transferable.
+    MLDSA_65N:     str = '2AAD'  # MLDSA_65 1952 Byte public key non-transferable with lead size 1
+    MLDSA_65:      str = '2AAE'  # MLDSA_65 1952 Byte public key transferable with lead size 1
+    MLDSA_44N:     str = '3AAA'  # MLDSA_44 1312 Byte public key non-transferable with lead size 2
+    MLDSA_44:      str = '3AAB'  # MLDSA_44 1312 Byte public key transferable with lead size 2
 
     def __iter__(self):
         return iter(astuple(self))
@@ -620,10 +655,15 @@ class NonTransCodex:
     NonTransCodex is codex all non-transferable derivation codes
     Only provide defined codes.
     Undefined are left out so that inclusion(exclusion) via 'in' operator works."""
-    Ed25519N: str = 'B'  # Ed25519 verification key non-transferable, basic derivation.
+    Ed25519N:     str = 'B'  # Ed25519 verification key non-transferable, basic derivation.
+    ECDSA_384r1N: str = '0P'  # ECDSA secp384r1 49 Byte verification key non-transferable, basic derivation.
+    ECDSA_521r1N: str = '0R'  # ECDSA secp521r1 67 Byte verification key non-transferable, basic derivation.
     ECDSA_256k1N: str = '1AAA'  # ECDSA secp256k1 verification key non-transferable, basic derivation.
-    Ed448N: str = '1AAC'  # Ed448 verification key non-transferable, basic derivation.
+    Ed448N:       str = '1AAC'  # Ed448 verification key non-transferable, basic derivation.
     ECDSA_256r1N: str = "1AAI"  # ECDSA secp256r1 verification key non-transferable, basic derivation.
+    MLDSA_87N:    str = '1AAW'  # MLDSA_87 2592 Byte public key non-transferable.
+    MLDSA_65N:    str = '2AAD'  # MLDSA_65 1952 Byte public key non-transferable with lead size 1
+    MLDSA_44N:    str = '3AAA'  # MLDSA_44 1312 Byte public key non-transferable with lead size 2
 
     def __iter__(self):
         return iter(astuple(self))
@@ -639,12 +679,22 @@ class PreNonDigCodex:
     Undefined are left out so that inclusion(exclusion) via 'in' operator works."""
     Ed25519N:      str = 'B'  # Ed25519 verification key non-transferable, basic derivation.
     Ed25519:       str = 'D'  # Ed25519 verification key, basic derivation.
+    ECDSA_384r1N:  str = '0P'  # ECDSA secp384r1 49 Byte verification key non-transferable, basic derivation.
+    ECDSA_384r1:   str = '0Q'  # ECDSA secp384r1 49 Byte verification or encryption key transferable, basic derivation.
+    ECDSA_521r1N:  str = '0R'  # ECDSA secp521r1 67 Byte verification key non-transferable, basic derivation.
+    ECDSA_521r1:   str = '0S'  # ECDSA secp521r1 67 Byte verification or encryption key transferable, basic derivation.
     ECDSA_256k1N:  str = '1AAA'  # ECDSA secp256k1 verification key non-transferable, basic derivation.
     ECDSA_256k1:   str = '1AAB'  # ECDSA public verification or encryption key, basic derivation
     Ed448N:        str = '1AAC'  # Ed448 verification key non-transferable, basic derivation.
     Ed448:         str = '1AAD'  # Ed448 verification key, basic derivation.
     ECDSA_256r1N:  str = "1AAI"  # ECDSA secp256r1 verification key non-transferable, basic derivation.
     ECDSA_256r1:   str = "1AAJ"  # ECDSA secp256r1 verification or encryption key, basic derivation
+    MLDSA_87N:     str = '1AAW'  # MLDSA_87 2592 Byte public key non-transferable.
+    MLDSA_87:      str = '1AAX'  # MLDSA_87 3309 2592 Byte public key transferable.
+    MLDSA_65N:     str = '2AAD'  # MLDSA_65 1952 Byte public key non-transferable with lead size 1
+    MLDSA_65:      str = '2AAE'  # MLDSA_65 1952 Byte public key transferable with lead size 1
+    MLDSA_44N:     str = '3AAA'  # MLDSA_44 1312 Byte public key non-transferable with lead size 2
+    MLDSA_44:      str = '3AAB'  # MLDSA_44 1312 Byte public key transferable with lead size 2
 
     def __iter__(self):
         return iter(astuple(self))
@@ -783,6 +833,11 @@ class Matter:
         '0M': Sizage(hs=2, ss=6, xs=0, fs=8, ls=0),
         '0N': Sizage(hs=2, ss=10, xs=1, fs=12, ls=0),
         '0O': Sizage(hs=2, ss=10, xs=0, fs=12, ls=0),
+        '0P': Sizage(hs=2, ss=0, xs=0, fs=68, ls=0),
+        '0Q': Sizage(hs=2, ss=0, xs=0, fs=68, ls=0),
+        '0R': Sizage(hs=2, ss=0, xs=0, fs=92, ls=0),
+        '0S': Sizage(hs=2, ss=0, xs=0, fs=92, ls=0),
+        '0T': Sizage(hs=2, ss=10, xs=0, fs=12, ls=0),
         '1AAA': Sizage(hs=4, ss=0, xs=0, fs=48, ls=0),
         '1AAB': Sizage(hs=4, ss=0, xs=0, fs=48, ls=0),
         '1AAC': Sizage(hs=4, ss=0, xs=0, fs=80, ls=0),
@@ -799,10 +854,27 @@ class Matter:
         '1AAN': Sizage(hs=4, ss=8, xs=0, fs=12, ls=0),
         '1AAO': Sizage(hs=4, ss=0, xs=0, fs=4, ls=0),
         '1AAP': Sizage(hs=4, ss=0, xs=0, fs=4, ls=0),
+        '1AAQ': Sizage(hs=4, ss=0, xs=0, fs=80, ls=0),
+        '1AAR': Sizage(hs=4, ss=0, xs=0, fs=68, ls=0),
+        '1AAS': Sizage(hs=4, ss=0, xs=0, fs=132, ls=0),
+        '1AAT': Sizage(hs=4, ss=0, xs=0, fs=92, ls=0),
+        '1AAU': Sizage(hs=4, ss=0, xs=0, fs=180, ls=0),
+        '1AAV': Sizage(hs=4, ss=0, xs=0, fs=4416, ls=0),
+        '1AAW': Sizage(hs=4, ss=0, xs=0, fs=3460, ls=0),
+        '1AAX': Sizage(hs=4, ss=0, xs=0, fs=3460, ls=0),
         '1__-': Sizage(hs=4, ss=2, xs=0, fs=12, ls=0),
         '1___': Sizage(hs=4, ss=0, xs=0, fs=8, ls=0),
+        '2AAA': Sizage(hs=4, ss=0, xs=0, fs=48, ls=1),
+        '2AAB': Sizage(hs=4, ss=0, xs=0, fs=3232, ls=1),
+        '2AAC': Sizage(hs=4, ss=0, xs=0, fs=48, ls=1),
+        '2AAD': Sizage(hs=4, ss=0, xs=0, fs=2608, ls=1),
+        '2AAE': Sizage(hs=4, ss=0, xs=0, fs=2608, ls=1),
+        '2AAF': Sizage(hs=4, ss=0, xs=0, fs=48, ls=1),
         '2__-': Sizage(hs=4, ss=2, xs=1, fs=12, ls=1),
         '2___': Sizage(hs=4, ss=0, xs=0, fs=8, ls=1),
+        '3AAA': Sizage(hs=4, ss=0, xs=0, fs=1756, ls=2),
+        '3AAB': Sizage(hs=4, ss=0, xs=0, fs=1756, ls=2),
+        '3AAC': Sizage(hs=4, ss=0, xs=0, fs=6176, ls=2),
         '3__-': Sizage(hs=4, ss=2, xs=0, fs=12, ls=2),
         '3___': Sizage(hs=4, ss=0, xs=0, fs=8, ls=2),
         '4A': Sizage(hs=2, ss=2, xs=0, fs=None, ls=0),
@@ -2013,18 +2085,22 @@ class Decimer(Matter):
 
 
 class Dater(Matter):
-    """
-    Dater is subclass of Matter, cryptographic material, for RFC-3339 profile of
-    ISO-8601 formatted datetimes.
+    """Dater is subclass of Matter, cryptographic material, for two different
+    types of dates. The first are datetime stamps (dts) as per the IETF RFC-3339
+    profile of ISO-8601 formatted datetime stamps. The second are statutory or
+    legal dates. The syntax unambiguously separates the two. The CESR code
+    indicates which type datetime stamp (dts) or legal date (date) is encoded
+    in the primitive.
 
+    Datetime Stamps:
     Dater provides a custom Base64 coding of an ASCII RFC-3339 profile of an
-    ISO-8601 datetime by replacing (using translate) the three non-Base64 characters,
-    ':.+' with the Base64 equivalents, 'cdp' respectively.
+    ISO-8601 datetime stampe by replacing (using translate) the three non-Base64
+    characters, ':.+' with the Base64 equivalents, 'cdp' respectively.
 
     Dater provides a more compact representation than would be obtained by converting
     the raw ASCII RFC-3339 profile ISO-8601 datetime to Base64.
-    Dater supports datetimes as attached crypto material in replay of events for
-    the datetime of when the event was first seen.
+    Dater supports datetime stamps as attached crypto material in replay of events
+    for the datetime of when the event was first seen.
     The datetime textual representation is restricted to a specific 32 byte
     variant (profile) of ISO-8601 datetime with microseconds and UTC offset in
     HH:MM (See RFC-3339).
@@ -2041,17 +2117,45 @@ class Dater(Matter):
     '1AAG2020-08-22T17c50c09d988921p00c00'
     '1AAG2020-08-22T17c50c09d988921-01c00'
 
-
     The qualified binary version, .qb2 is the Base64 decoding the qualified Base64,
     qb64, '1AAG2020-08-22T17c50c09d988921p00c00'
 
     The raw binary of the fully encoded version is the Base64 decoding of the
     the datetime only portion, '2020-08-22T17c50c09d988921p00c00'
 
-    Use the properties to get the different representations
-    .dts is ASCII RFC-3339 of ISO-8601
+    Statutory or Legal Dates:
+    There is no corresponding IETF or ISO specification for the representation of
+    statutory "legal" dates. A statutory date is always resolved to a legal
+    jurisdiction usually defined in the context of a specific contract, statue,
+    or regulation. There is no way to carry that jurisdiction in a datetime stamp.
+    A timezone is not a jurisdiction. While in some cases it may be possible to
+    map a given datetime stamp timezone to a jusrisdiction it does not guarantee
+    to meet the statutory requirements. Effective statutory dates may also be a
+    function of local jurisdiction and court calendars which include moving the
+    effective date off from holidays and weekends and resolving time to court
+    calendars.  Setting the time portion of a datetime stamp cannot convey this
+    distinction unless there is an additional contextual definition that specifes
+    that it is not a true datetime stamp but merely a datetime stamp used as a
+    legal date within a given jurisdiciton and the time fields in the stamp are
+    to be ignored.  For syntax Dater supports three formates for legal dates.
+    These are:
+    '2026-12-01  (RFC-3339 8601 full-date part),
+    `__20261201`  (CESR Extensible Date )  (eventually could support years beyond 9999)
+    '20261201' (RFC 5545 iCalendar, ical date)
+
+    In CESR all primitives must align on 24 bit boundaries This means that a
+    legal date in its most compact form (ical) requires 8 Base64 characters the
+    minimum primitive size with prefixed code is therefore 12 characters. This
+    gives 0, 2, or 3 extra characters depending on code size. By selecting a
+    two char code we have 2 extra characters which means internally either the
+    full-date or the CESR extensible date will fit and both can be converted to
+    ical date.
+
+    Use the properties to get the different representations:
+    .dts is datetime stamp in ASCII as per IETF RFC-3339 of ISO-8601
+    .date is legal date in one of FullDate,
     .qb64 is qualified Base64 encoding with derivation code proem and ':.+'
-    replaced with 'cdp'
+          replaced with 'cdp'
     .qb2 is qualified binary decoding of the .qb64
     .code is text CESR derivation code
     .raw is binary version of the converted datetime only portion of .qb64
@@ -2071,7 +2175,10 @@ class Dater(Matter):
         .transferable is Boolean, True when transferable derivation code False otherwise
 
     Properties:
-        .dts is the ISO-8601 datetime string
+        .dts (str): datetime stamp using the IETF RFC-3339 profile of ISO-8601
+        .date (str): legal date uses either full-date or ical date format
+                     full-date is round tripped using full-date format
+                     ical date is round tripped using CESR extensible date format
 
     Hidden:
         ._pad is method to compute  .pad property
@@ -2081,13 +2188,15 @@ class Dater(Matter):
         ._infil is method to compute fully qualified Base64 from .raw and .code
         ._exfil is method to extract .code and .raw from fully qualified Base64
 
-    Methods:"""
+    Methods:
+    """
     ToB64 = str.maketrans(":.+", "cdp")  #  translate characters
     FromB64 = str.maketrans("cdp", ":.+")  #  translate characters
 
-    def __init__(self, raw=None, qb64b=None, qb64=None, qb2=None,
-                 code=MtrDex.DateTime, dts=None, **kwa):
-        """
+    def __init__(self, raw=None, code=MtrDex.DateTime, soft='', qb64b=None,
+                 qb64=None, qb2=None, dts=None, ld=None, **kwa):
+        """Initialize instance
+
         Inherited Parameters:  (see Matter)
             raw is bytes of unqualified crypto material usable for crypto operations
             qb64b is bytes of fully qualified crypto material
@@ -2097,41 +2206,115 @@ class Dater(Matter):
             index is int of count of attached receipts for CryCntDex codes
 
         Parameters:
-            dts: the RFC-3339 profile of RFC ISO-8601 datetime as str or bytes"""
-        if raw is None and qb64b is None and qb64 is None and qb2 is None:
-            if dts is None:  # defaults to now
-                dts = nowIso8601()
+            dts (str|bytes): the RFC-3339 profile of RFC ISO-8601 datetime
+            ld (str|bytes):  legal date in either full-date, extensible date,
+                                of ical date format.
+        """
+        if (raw is None and not soft and qb64b is None and qb64 is None and
+                qb2 is None):
+            if dts is None:
+                if ld is not None:
+                    if hasattr(ld, "decode"):
+                        ld = ld.encode()  # convert to str
+                    if not (matcher := Reld.match(ld)):
+                        raise ValidationError("Invalid legal date {ld=}")
+                    code = MtrDex.LegalDate
+                    mgd = matcher.groupdict()
+                    if mgd['year0']:  # full-dict format in and out
+                        soft = f"{mgd['year0']}-{mgd['month0']}-{mgd['day0']}"
 
-            if hasattr(dts, "decode"):
-                dts = dts.decode("utf-8")
-            qb64 = MtrDex.DateTime + dts.translate(self.ToB64)
+                    elif mgd['year1']:  # extensible format in and out
+                        soft = f"__{mgd['year1']}{mgd['month1']}{mgd['day1']}"
 
-        super(Dater, self).__init__(raw=raw, qb64b=qb64b, qb64=qb64, qb2=qb2,
-                                    code=code, **kwa)
-        if self.code != MtrDex.DateTime:
-            raise ValidationError("Invalid code = {} for Dater date time."
-                                  "".format(self.code))
+                    else: # ical format in extensible out
+                        soft = f"__{mgd['year2']}{mgd['month2']}{mgd['day2']}"
+
+                elif code == MtrDex.LegalDate:  # default to today naive
+                    today = datetime.date.today().isoformat()  # used full-date format
+                    soft = f"{today}"
+
+                else:  # legacy default to datetime stamp
+                    dts = nowIso8601()    # defaults to now
+                    qb64 = MtrDex.DateTime + dts.translate(self.ToB64)
+
+            else:  # dts provided
+                if hasattr(dts, "decode"):
+                    dts = dts.decode()  # convert to str
+                qb64 = MtrDex.DateTime + dts.translate(self.ToB64)
+
+        # soft and code supercede qb64
+        super(Dater, self).__init__(raw=raw, soft=soft, code=code, qb64b=qb64b,
+                                    qb64=qb64, qb2=qb2, **kwa)
+        if self.code not in (MtrDex.DateTime, MtrDex.LegalDate):
+            raise ValidationError(f"Invalid datetime stamp or legal date "
+                                  f"code={self.code} for Dater")
 
     @property
     def dts(self):
+        """Property dts:  date-time-stamp str
+        Returns:
+            dts (str): .qb64 translated to RFC-3339 profile of ISO 8601 datetime
         """
-        Property dts:  date-time-stamp str
-        Returns .qb64 translated to RFC-3339 profile of ISO 8601 datetime str"""
+        if self.code == MtrDex.LegalDate:  # ld encoded
+            return toIso8601(datetime.datetime.combine(self.date,
+                                                       datetime.time.min,
+                                                  tzinfo=datetime.timezone.utc))
+
         return self.qb64[self.Sizes[self.code].hs:].translate(self.FromB64)
 
     @property
     def dtsb(self):
+        """Property dtsb:  date-time-stamp bytes
+        Returns:
+            dtsb (bytes): .qb64b translated to RFC-3339 profile of ISO 8601 datetime
         """
-        Property dtsb:  date-time-stamp bytes
-        Returns .qb64 translated to RFC-3339 profile of ISO 8601 datetime bytes"""
-        return self.qb64[self.Sizes[self.code].hs:].translate(self.FromB64).encode("utf-8")
+        return self.dts.encode()
 
     @property
     def datetime(self):
+        """Property datetime:
+        Returns:
+            dts (datetime.datetime): instance converted from .dts
         """
-        Property datetime:
-        Returns datetime.datetime instance converted from .dts"""
         return fromIso8601(self.dts)
+
+    @property
+    def ld(self):
+        """Property ld:  legal date str
+        Returns:
+            ld (str): .qb64 translated to full-date or ical date as appropriate
+        """
+        if self.code == MtrDex.DateTime:  # dts encoded
+            return self.datetime.date().isoformat()
+
+        ld = self.qb64[self.Sizes[self.code].hs:]
+        if "_" in ld:  # extensible convert to ical
+            return ld.lstrip("_")
+        return ld  # full-date
+
+    @property
+    def ldb(self):
+        """Property dtsb:  legal date bytes
+        Returns:
+            ldb (bytes): .qb64b translated to full-date or ical date as appropriate
+        """
+        return self.ld.encode()  # make bytes
+
+    @property
+    def date(self):
+        """Property date:
+        Returns:
+            date (datetime.date) instance naive date converted from .ld
+        """
+        if self.code == MtrDex.DateTime:  # dts encoded
+            return self.datetime.date()
+
+        if '-' in self.ld:
+            return datetime.date.fromisoformat(self.ld)
+
+        return datetime.datetime.strptime(self.ld, "%Y%m%d").date()
+
+
 
 
 class Tagger(Matter):
@@ -2139,8 +2322,8 @@ class Tagger(Matter):
     Tagger is subclass of Matter, cryptographic material, for compact special
     fixed size primitive with non-empty soft part and empty raw part.
 
-    Tagger provides a more compact representation of small Base64 values in
-    as soft part of code rather than would be obtained by by using a small raw
+    Tagger provides a more compact representation of small Base64 values given
+    in soft part of code rather than would be obtained by by using a small raw
     part whose ASCII representation is converted to Base64.
 
     Attributes:
@@ -2185,11 +2368,13 @@ class Tagger(Matter):
 
     Hidden:
 
-    Methods:"""
+    Methods:
+    """
 
 
     def __init__(self, tag='', soft='', code=None, **kwa):
-        """
+        """Initialize instance
+
         Inherited Parameters:  (see Matter)
             raw (bytes | bytearray | None): unqualified crypto material usable
             for crypto operations.
@@ -2205,10 +2390,12 @@ class Tagger(Matter):
                 bytearray after parsing qb64b or qb2. False means do not strip
 
         Parameters:
-            tag (str | bytes):  Base64 automatic sets code given size of tag"""
+            tag (str | bytes):  Base64 automatic sets code given size of tag
+        """
+
         if tag:
             if hasattr(tag, "encode"):  # make tag bytes for regex
-                tag = tag.encode("utf-8")
+                tag = tag.encode()
 
             if not Reb64.match(tag):
                 raise InvalidSoftError(f"Non Base64 chars in {tag=}.")
@@ -2231,14 +2418,15 @@ class Tagger(Matter):
             tag (str | bytes):  Base64 value
 
         Returns:
-            code (str): derivation code for tag"""
+            code (str): derivation code for tag
+        """
+
         # TagDex tags appear in order of size 1 to 10, at indices 0 to 9
         codes = astuple(TagDex)
         l = len(tag)
         if l < 1 or l > len(codes):
             raise InvalidSoftError(f"Invalid {tag=} size {l=}, empty or oversized.")
         return codes[l-1]  # return code at index = len - 1
-
 
 
     @property
@@ -2249,8 +2437,7 @@ class Tagger(Matter):
 
 
 class Ilker(Tagger):
-    """
-    Ilker is subclass of Tagger, cryptographic material, for formatted
+    """Ilker is subclass of Tagger, cryptographic material, for formatted
     message types (ilks) in Base64. Leverages Tagger support compact special
     fixed size primitives with non-empty soft part and empty raw part.
 
@@ -2300,11 +2487,14 @@ class Ilker(Tagger):
 
     Hidden:
 
-    Methods:"""
+    Methods:
+    """
 
 
-    def __init__(self, qb64b=None, qb64=None, qb2=None, tag='', ilk='', **kwa):
-        """
+    def __init__(self, qb64b=None, qb64=None, qb2=None, tag='', ilk='',
+                 strict=True, **kwa):
+        """Initialize instance
+
         Inherited Parameters:  (see Tagger)
             raw (bytes | bytearray | None): unqualified crypto material usable
             for crypto operations.
@@ -2322,7 +2512,11 @@ class Ilker(Tagger):
             tag (str | bytes):  Base64 plain. Prepad is added as needed.
 
         Parameters:
-            ilk (str):  message type from Ilks of Ilkage"""
+            ilk (str):  message type from Ilks of Ilkage
+            strict (bool): True means ilk must be in Ilks else raise error
+                           False means ilk not limited to Ilks value
+        """
+
         if not (qb64b or qb64 or qb2):
             if ilk:
                 tag = ilk
@@ -2333,7 +2527,7 @@ class Ilker(Tagger):
         if self.code not in (MtrDex.Tag3, ):
             raise InvalidCodeError(f"Invalid code={self.code} for Ilker "
                                    f"{self.ilk=}.")
-        if self.ilk not in Ilks:
+        if strict and self.ilk not in Ilks:
             raise InvalidSoftError(f"Ivalid ilk={self.ilk} for Ilker.")
 
 
@@ -2442,6 +2636,103 @@ class Traitor(Tagger):
 
     Alias for self.tag"""
         return self.tag
+
+
+class Truther(Matter):
+    """Truther is subclass of Matter, cryptographic material, for boolean truthy
+    values encodes as MtrDex.Yes True or MtrDex.No False
+
+    Attributes:
+
+    Inherited Properties:  (See Matter)
+        code (str): hard part of derivation code to indicate cypher suite
+        hard (str): hard part of derivation code. alias for code
+        soft (str): soft part of derivation code fs any.
+        Empty when ss = 0.
+        both (str): hard + soft parts of full text code
+        size (int | None): Number of quadlets/triplets of chars/bytes including
+        lead bytes of variable sized material (fs = None).
+        Converted value of the soft part (of len ss) of full
+        derivation code.
+        Otherwise None when not variably sized (fs != None)
+        fullSize (int): full size of primitive
+        raw (bytes): crypto material only. Not derivation code or lead bytes.
+        qb64 (str): Base64 fully qualified with derivation code + crypto mat
+        qb64b (bytes): Base64 fully qualified with derivation code + crypto mat
+        qb2  (bytes): binary with derivation code + crypto material
+        transferable (bool): True means transferable derivation code False otherwise
+        digestive (bool): True means digest derivation code False otherwise
+        prefixive (bool): True means identifier prefix derivation code False otherwise
+        special (bool): True when soft is special raw is empty and fixed size
+        composable (bool): True when .qb64b and .qb2 are 24 bit aligned and round trip
+
+    Properties:
+        truth (bool): True if Yes truthy, False if No falsey
+
+    Inherited Hidden:  (See Matter)
+        _code (str): value for .code property
+        _soft (str): soft value of full code
+        _raw (bytes): value for .raw property
+        _rawSize():
+        _leadSize():
+        _special():
+        _infil(): creates qb64b from .raw and .code (fully qualified Base64)
+        _binfil(): creates qb2 from .raw and .code (fully qualified Base2)
+        _exfil(): extracts .code and .raw from qb64b (fully qualified Base64)
+        _bexfil(): extracts .code and .raw from qb2 (fully qualified Base2)
+    """
+
+
+    def __init__(self, truth=None, raw=None, code=None, **kwa):
+        """Initialize instance
+
+        Inherited Parameters:  (see Matter)
+            raw (bytes | bytearray | None): unqualified crypto material usable
+            for crypto operations.
+            code (str): stable (hard) part of derivation code
+            soft (str | bytes): soft part for special codes
+            rize (int | None): raw size in bytes when variable sized material not
+            including lead bytes if any
+            Otherwise None
+            qb64b (bytes | None): fully qualified crypto material Base64
+            qb64 (str | bytes | None):  fully qualified crypto material Base64
+            qb2 (bytes | None): fully qualified crypto material Base2
+            strip (bool): True means strip (delete) matter from input stream
+                bytearray after parsing qb64b or qb2. False means do not strip
+
+        Parameters:
+            truth (boolean|None):  If truthy then uses MtrDex.Yes and raw=b''
+                                   Else uses MtrDex.No and raw =b''
+                                   When None then use qb64, qb2, raw, code etc
+        """
+
+        if truth is not None:
+            if truth in (MtrDex.No, MtrDex.Yes):
+                code = truth
+            else:
+                code = MtrDex.Yes if truth else MtrDex.No
+            raw = b""  # empty raw for truther codes
+
+        super(Truther, self).__init__(raw=raw, code=code, **kwa)
+
+        if self.code not in (MtrDex.No, MtrDex.Yes):
+            raise InvalidCodeError(f"Invalid code={self.code} for Truther.")
+
+
+    @property
+    def truth(self):
+        """Returns:
+        truth (bool): True if code == MtrDex.Yes, False otherwise
+        """
+        return True if self.code == MtrDex.Yes else False
+
+
+    @property
+    def yn(self):
+        """Returns:
+            yn (str): 'y' if .truth  'n' otherwise
+        """
+        return 'y' if self.code == MtrDex.Yes else 'n'
 
 
 # Versage namedtuple
@@ -3381,7 +3672,8 @@ class Verfer(Matter):
     Properties:
 
     Methods:
-        verify: verifies signature"""
+        verify: verifies signature
+    """
 
     def __init__(self, **kwa):
         """
@@ -3390,12 +3682,24 @@ class Verfer(Matter):
 
         if self.code in [MtrDex.Ed25519N, MtrDex.Ed25519]:
             self._verify = self._ed25519
-        elif self.code in [MtrDex.ECDSA_256r1N, MtrDex.ECDSA_256r1]:
-            self._verify = self._secp256r1
         elif self.code in [MtrDex.ECDSA_256k1N, MtrDex.ECDSA_256k1]:
             self._verify = self._secp256k1
+        elif self.code in [MtrDex.ECDSA_256r1N, MtrDex.ECDSA_256r1]:
+            self._verify = self._secp256r1
+        elif self.code in [MtrDex.Ed448N, MtrDex.Ed448]:
+            self._verify = self._ed448
+        elif self.code in [MtrDex.ECDSA_384r1N, MtrDex.ECDSA_384r1]:
+            self._verify = self._secp384r1
+        elif self.code in [MtrDex.ECDSA_521r1N, MtrDex.ECDSA_521r1]:
+            self._verify = self._secp521r1
+        elif self.code in [MtrDex.MLDSA_44N, MtrDex.MLDSA_44]:
+            self._verify = self._mldsa44
+        elif self.code in [MtrDex.MLDSA_65N, MtrDex.MLDSA_65]:
+            self._verify = self._mldsa65
+        elif self.code in [MtrDex.MLDSA_87N, MtrDex.MLDSA_87]:
+            self._verify = self._mldsa87
         else:
-            raise ValueError("Unsupported code = {} for verifier.".format(self.code))
+            raise ValueError(f"Unsupported code={self.code} for verifier")
 
 
     def verify(self, sig, ser):
@@ -3408,20 +3712,22 @@ class Verfer(Matter):
 
         Parameters:
             sig: bytes signature
-            ser: bytes serialization"""
+            ser: bytes serialization
+        """
         return (self._verify(sig=sig, ser=ser, key=self.raw))
 
 
     @staticmethod
     def _ed25519(sig, ser, key):
-        """
+        """Verify Ed25519 sig on ser using key
         Returns True if verified False otherwise
-        Verify Ed25519 sig on ser using key
+
 
         Parameters:
             sig: bytes signature
             ser: bytes serialization
-            key: bytes public key"""
+            key: bytes public key
+        """
         try:  # verify returns None if valid else raises ValueError
             pysodium.crypto_sign_verify_detached(sig, ser, key)
         except Exception as ex:
@@ -3431,31 +3737,10 @@ class Verfer(Matter):
 
 
     @staticmethod
-    def _secp256r1(sig, ser, key):
-        """
-        Returns True if verified False otherwise
-        Verify secp256r1 sig on ser using key
-
-        Parameters:
-            sig: bytes signature
-            ser: bytes serialization
-            key: bytes public key"""
-        verkey = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), key)
-        r = int.from_bytes(sig[:32], "big")
-        s = int.from_bytes(sig[32:], "big")
-        der = utils.encode_dss_signature(r, s)
-        try:
-            verkey.verify(der, ser, ec.ECDSA(hashes.SHA256()))
-            return True
-        except exceptions.InvalidSignature:
-            return False
-
-
-    @staticmethod
     def _secp256k1(sig, ser, key):
-        """
+        """Verify secp256k1 sig on ser using key
         Returns True if verified False otherwise
-        Verify secp256k1 sig on ser using key
+
 
         Parameters:
             sig: bytes signature
@@ -3470,6 +3755,141 @@ class Verfer(Matter):
             return True
         except exceptions.InvalidSignature:
             return False
+
+
+    @staticmethod
+    def _secp256r1(sig, ser, key):
+        """Verify secp256r1 sig on ser using key
+        Returns True if verified False otherwise
+
+        Parameters:
+            sig: bytes signature
+            ser: bytes serialization
+            key: bytes public key
+        """
+        verkey = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), key)
+        r = int.from_bytes(sig[:32], "big")
+        s = int.from_bytes(sig[32:], "big")
+        der = utils.encode_dss_signature(r, s)
+        try:
+            verkey.verify(der, ser, ec.ECDSA(hashes.SHA256()))
+            return True
+        except exceptions.InvalidSignature:
+            return False
+
+
+    @staticmethod
+    def _ed448(sig, ser, key):
+        """Verify Ed448 sig on ser using key
+        Returns True if verified False otherwise
+
+        Parameters:
+            sig: bytes signature
+            ser: bytes serialization
+            key: bytes public key
+        """
+        try:  # verify returns None if valid else raises ValueError
+            verkey = ed448.Ed448PublicKey.from_public_bytes(key)
+            verkey.verify(sig, ser)
+        except Exception as ex:
+            return False
+        return True
+
+
+    @staticmethod
+    def _secp384r1(sig, ser, key):
+        """Verify secp384r1 sig on ser using key
+        Returns True if verified False otherwise
+
+        Parameters:
+            sig: bytes signature
+            ser: bytes serialization
+            key: bytes public key
+        """
+        verkey = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP384R1(), key)
+        r = int.from_bytes(sig[:48], "big")
+        s = int.from_bytes(sig[48:], "big")
+        der = utils.encode_dss_signature(r, s)
+        try:
+            verkey.verify(der, ser, ec.ECDSA(hashes.SHA384()))
+            return True
+        except exceptions.InvalidSignature:
+            return False
+
+
+    @staticmethod
+    def _secp521r1(sig, ser, key):
+        """Verify secp521r1 sig on ser using key
+        Returns True if verified False otherwise
+
+        Parameters:
+            sig: bytes signature
+            ser: bytes serialization
+            key: bytes public key
+        """
+        verkey = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP521R1(), key)
+        r = int.from_bytes(sig[:66], "big")
+        s = int.from_bytes(sig[66:], "big")
+        der = utils.encode_dss_signature(r, s)
+        try:
+            verkey.verify(der, ser, ec.ECDSA(hashes.SHA512()))
+            return True
+        except exceptions.InvalidSignature:
+            return False
+
+
+    @staticmethod
+    def _mldsa44(sig, ser, key):
+        """Verify MLDSA_44 sig on ser using key
+        Returns True if verified False otherwise
+
+        Parameters:
+            sig: bytes signature
+            ser: bytes serialization
+            key: bytes public key
+        """
+        try:  # verify returns None if valid else raises ValueError
+            verkey = mldsa.MLDSA44PublicKey.from_public_bytes(key)
+            verkey.verify(sig, ser)
+        except Exception as ex:
+            return False
+        return True
+
+
+    @staticmethod
+    def _mldsa65(sig, ser, key):
+        """Verify MLDSA_65 sig on ser using key
+        Returns True if verified False otherwise
+
+        Parameters:
+            sig: bytes signature
+            ser: bytes serialization
+            key: bytes public key
+        """
+        try:  # verify returns None if valid else raises ValueError
+            verkey = mldsa.MLDSA65PublicKey.from_public_bytes(key)
+            verkey.verify(sig, ser)
+        except Exception as ex:
+            return False
+        return True
+
+
+    @staticmethod
+    def _mldsa87(sig, ser, key):
+        """Verify MLDSA_87 sig on ser using key
+        Returns True if verified False otherwise
+
+        Parameters:
+            sig: bytes signature
+            ser: bytes serialization
+            key: bytes public key
+        """
+        try:  # verify returns None if valid else raises ValueError
+            verkey = mldsa.MLDSA87PublicKey.from_public_bytes(key)
+            verkey.verify(sig, ser)
+        except Exception as ex:
+            return False
+        return True
 
 
 class Cigar(Matter):
@@ -3579,31 +3999,57 @@ class Diger(Matter):
         return (raw)
 
 
-    def __init__(self, raw=None, code=DigDex.Blake3_256, ser=None, strict=True,
-                 **kwa):
+    def __init__(self, raw=None, code=DigDex.Blake3_256, ser=None, num=None,
+                 strict=True, **kwa):
         """Initialize attributes
 
-        Inherited Parameters:
+        Inherited Parameters::
             See Matter
 
-        Parameters:
+        Parameters::
             ser (bytes): serialization from which raw is computed if not raw
+            num (int): creates raw from num.bytes of code fullsize
+                       useful for Diger instance as hash tree limb bit fork path
             strict (bool): True means enforce code must be in DigDex
                 False means do not enfoce code in DigDex this allows
                     subclasses to enforce different codex"""
 
         try:
             super(Diger, self).__init__(raw=raw, code=code, **kwa)
-        except EmptyMaterialError as ex:
-            if not ser:
-                raise ex
 
-            raw = self._digest(ser, code=code)
+        except EmptyMaterialError as ex:
+            if ser:
+                if hasattr(ser, 'encode'): # str
+                    ser.encode()  # make bytes
+                raw = self._digest(ser, code=code)
+            elif num is not None:
+                raw = num.to_bytes(length=self._rawSize(code))
+            if not raw:
+                raise ex
 
             super(Diger, self).__init__(raw=raw, code=code, **kwa)
 
         if strict and self.code not in DigDex:
             raise InvalidCodeError(f"Unsupported Digest code={self.code}.")
+
+    @property
+    def num(self):
+        """Property num: raw bytes converted to int.
+        Useful when using digest as hash tree limb bit fork path.
+
+        Returns::
+            num(int): .raw converted to int
+        """
+        return int.from_bytes(self.raw, 'big')
+
+    @property
+    def numh(self):
+        """Property numh: raw bytes converted to int as hex string no leading zeros.
+        Useful when using digest as hash tree limb bit fork path.
+
+        Returns::
+            numh (str): .num int converted to hex str"""
+        return f"{self.num:x}"
 
 
     def verify(self, ser):
@@ -3715,16 +4161,17 @@ class Noncer(Diger):
         Parameters:
             nonce (str|bytes|None):  round trippable nonce value with nonce property
                 that accounts for empty nonce indicated by empty string.
-                Otherwise nonce is qb64 of nonce value"""
+                Otherwise when not None, nonce holds qb64 or qb64b encoded nonce value
+                When None means generate crypto strength random nonce value
+        """
         try:
             super(Noncer, self).__init__(raw=raw, qb64b=qb64b, code=code,
                                          strict=False, **kwa)
 
         except EmptyMaterialError as ex:
             if nonce is not None:
-                if hasattr(nonce, "encode"):
-                    nonce = nonce.encode()
-
+                if hasattr(nonce, "encode"):  # str so convert to bytes
+                    nonce = nonce.encode()  # convert to bytes
                 if nonce == b'':
                     raw = nonce
                     code = NonceDex.Empty
