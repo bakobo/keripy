@@ -12,6 +12,8 @@ route through it. Doctrine:
     fetch origin) and blockable only via the BLOCK_PRIVATE_ADDRESSES opt-in;
   * loopback stays allowed (local dev / tests).
 """
+import socket
+
 import pytest
 
 from keri.app import httping
@@ -258,3 +260,63 @@ def test_tcp_messengers_accept_an_ordinary_witness():
         assert TCPMessenger(hab=hab, wit="EWit", url="tcp://127.0.0.1:5631") is not None
         assert TCPStreamMessenger(hab=hab, wit="EWit",
                                   url="tcp://127.0.0.1:5631") is not None
+
+
+# --- numeric IPv4 spellings, decoded the same on every OS --------------------
+# glibc's resolver reads 2852039166, 0xA9FEA9FE and 0251.0376.0251.0376 as
+# 169.254.169.254; Windows' and macOS's do not, and checkHost used to rely on the
+# resolver to decode them, so it let them through there.
+
+METADATA = "169.254.169.254"
+
+
+@pytest.fixture
+def no_legacy_resolver(monkeypatch):
+    """A resolver that cannot decode numeric IPv4 spellings, as on Windows and
+    macOS: every name it is asked about is unresolvable."""
+    def fake(host, port, *args, **kwa):
+        raise socket.gaierror(socket.EAI_NONAME, "unresolvable")
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+
+
+@pytest.mark.parametrize("host", [
+    "2852039166",                 # decimal, one part
+    "0xA9FEA9FE",                 # hex, one part
+    "0xa9fea9fe",
+    "0251.0376.0251.0376",        # octal, four parts
+    "169.254.43518",              # three parts, the last filling two bytes
+    "169.16689662",               # two parts, the last filling three bytes
+    "0251.0xfe.43518",            # mixed bases
+    "169.254.169.254",            # the plain form parses too
+])
+def test_legacy_spellings_of_metadata_decode(host):
+    assert str(httping._legacyIPv4(host)) == METADATA
+
+
+@pytest.mark.parametrize("host", [
+    "example.com", "", ".", "1.2.3.4.5", "256.1.1.1", "1.256.1.1",
+    "4294967296",                 # 2**32, does not fit
+    "1.16777216",                 # last part overflows its three bytes
+    "08", "09.1.1.1",             # not octal
+    "0x", "0xG1",                 # not hex
+    "1_0", "+1", " 1", "-1",      # int() accepts these; inet_aton does not
+    "1..1", "1.1.1.",
+])
+def test_non_numeric_or_out_of_range_hosts_do_not_decode(host):
+    assert httping._legacyIPv4(host) is None
+
+
+@pytest.mark.parametrize("host", ["2852039166", "0xA9FEA9FE", "0251.0376.0251.0376"])
+def test_checkHost_blocks_numeric_metadata_where_the_resolver_cannot_decode_it(
+        no_legacy_resolver, host):
+    with pytest.raises(ValidationError):
+        httping.checkHost(host)
+    with pytest.raises(ValidationError):
+        httping.checkUrl(f"http://{host}/")
+
+
+def test_numeric_private_address_follows_the_private_opt_in(no_legacy_resolver):
+    httping.checkHost("0x0a010203")                    # 10.1.2.3, allowed by default
+    with pytest.raises(ValidationError):
+        httping.checkHost("0x0a010203", blockPrivate=True)
