@@ -758,6 +758,10 @@ class TCPMessenger(doing.DoDoer):
             client.tx(msg)  # send to connected remote
 
             while client.txbs:
+                if client.blocked:  # the address policy refused the connect address
+                    logger.error(f"witness {self.wit} at {self.url!r} refused by the "
+                                 f"address policy; not sending to it")
+                    return
                 yield self.tock
 
             self.sent.append(msg)
@@ -835,6 +839,10 @@ class TCPStreamMessenger(doing.DoDoer):
             client.tx(msg)  # send to connected remote
 
             while client.txbs:
+                if client.blocked:  # the address policy refused the connect address
+                    logger.error(f"witness {self.wit} at {self.url!r} refused by the "
+                                 f"address policy; not sending to it")
+                    return
                 yield self.tock
 
             self.sent.append(msg)

@@ -90,6 +90,35 @@ def test_rebinding_name_passes_checkUrl_but_never_connects(rebinding):
     assert c.connector.cs is None
 
 
+def test_a_refused_request_is_answered_with_a_failure(rebinding):
+    httping.checkUrl("http://rebind.test/oobi")
+    c = httping.RedirectGuardedClient(scheme="http", hostname="rebind.test", port=80)
+    c.connector.serviceConnect = _refuse_connect
+    c.request(method="GET", path="/oobi")
+    c.service()
+    assert not c.requests
+    assert len(c.responses) == 1
+    resp = c.responses[0]
+    assert resp["status"] == 502 and resp["errored"] is True
+    assert "address policy" in resp["error"]
+    c.request(method="GET", path="/again")              # a later request is refused too
+    c.service()
+    assert len(c.responses) == 2 and not c.requests
+
+
+def test_an_in_flight_request_is_answered_when_its_redirect_is_refused():
+    # hio's redirect queues the request on a fresh connector before connecting it.
+    c = httping.RedirectGuardedClient(scheme="http", hostname="8.8.8.8", port=80)
+    c.connector = tcp.Client(ha=(METADATA, 80))
+    c.connector.serviceConnect = _refuse_connect
+    c.latest = {"method": "GET", "path": "/moved"}
+    c.waited = True
+    c.connector.txbs.extend(b"GET /moved HTTP/1.1\r\n\r\n")
+    c.service()
+    assert c.waited is False and not c.connector.txbs
+    assert [r["request"]["path"] for r in c.responses] == ["/moved"]
+
+
 def test_allowed_connector_reaches_hio_connect():
     c = httping.RedirectGuardedClient(scheme="http", hostname="8.8.8.8", port=80)
     c.connector.serviceConnect = _reached
@@ -129,3 +158,31 @@ def test_allowed_tcp_client_attempts_its_connection():
         assert client.cs is not None
     finally:
         client.close()
+
+
+@pytest.mark.parametrize("cls", ["TCPMessenger", "TCPStreamMessenger"])
+def test_tcp_messenger_stops_sending_to_a_refused_witness(rebinding, cls):
+    from hio.base import tyming
+    from hio.core.tcp import ClientDoer
+    from keri.app import agenting, habbing
+
+    with habbing.openHab(name=f"rebind-{cls}", temp=True) as (hby, hab):
+        m = getattr(agenting, cls)(hab=hab, wit="EWit", url="tcp://rebind.test:5631")
+        gen = m.receiptDo(tymth=tyming.Tymist().tymen(), tock=0.0)
+        next(gen)
+        next(gen)                                      # builds the client, waits for msgs
+        client = next(d.client for d in m.doers if isinstance(d, ClientDoer))
+        assert isinstance(client, httping.AddressGuardedTcpClient)
+        m.msgs.append(b"receipt")
+        assert client.accept() is False and client.blocked is True
+        with pytest.raises(StopIteration):
+            for _ in range(5):
+                next(gen)
+        assert not m.sent
+
+
+def test_tcp_messenger_refuses_a_url_with_no_host():
+    from keri.app.agenting import TCPMessenger
+
+    with pytest.raises(ValidationError):
+        TCPMessenger(hab=None, wit="EWit", url="tcp://")
