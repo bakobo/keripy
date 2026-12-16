@@ -5,6 +5,7 @@ keri.core.eventing module
 import datetime
 import logging
 from collections import namedtuple
+
 from dataclasses import asdict
 from urllib.parse import urlsplit
 from math import ceil
@@ -12,7 +13,7 @@ from ordered_set import OrderedSet as oset
 from hio.help import decking, ogler
 
 
-from ..kering import (MissingEntryError, UntrustedKeyStateSource,
+from ..kering import (KeriError, MissingEntryError, UntrustedKeyStateSource,
                       ValidationError, MissingSignatureError,
                       MissingWitnessSignatureError, UnverifiedReplyError,
                       MissingDelegationError, OutOfOrderError,
@@ -24,7 +25,7 @@ from ..kering import (MissingEntryError, UntrustedKeyStateSource,
                       TraitDex, Vrsn_1_0, Vrsn_2_0, GVC_1_0, GVC_2_0,
                       Roles, Schemes, Decls, Ilks, versify, Kinds)
 
-from ..help import helping, Reb64
+from ..help import helping, Reb64, isNamedtuple, NonStringIterable
 
 from .coring import (PreDex, DigDex, NonTransDex, NumDex, Matter, Prefixer,
                      Diger, Number, Seqner, Cigar, Dater, Noncer,
@@ -33,7 +34,7 @@ from .coring import (PreDex, DigDex, NonTransDex, NumDex, Matter, Prefixer,
 from .counting import Counter, Codens
 from .structing import (Structor, Sealer, SealEvent, SealSource, SealLast, BlindState,
                         BoundState, TypeMedia, FirstSeen, StateEstEvent,
-                        TransSigs, TransLastSigs, AClanDom)
+                        TransSigs, TransLastSigs, AClanDom, TClanDom)
 from .indexing import Siger
 from .serdering import SerderKERI
 
@@ -1592,7 +1593,7 @@ def _v1seqner(ordinal):
 
 
 def messagize(serder, *, sigers=None, tsgs=None, lsgs=None, wigers=None,
-                         cigars=None, bonds=None, nests=None,
+                         cigars=None, bonds=None, tabs=None, nests=None,
                          framed=False, nested=False, gvrsn=Version, genusify=False):
     """Attaches authenticator(s) from sigers (with or without source as seal) and/or
     cigars and/or wigers and/or bonds. A bond is typically a seal reference to
@@ -1615,9 +1616,15 @@ def messagize(serder, *, sigers=None, tsgs=None, lsgs=None, wigers=None,
             signatures from  which to form receipt couples.
             Each cigar.vefer.qb64 is pre of receiptor and cigar.qb64 is signature
         bonds (list[]|SealEvent|SealSource|SealLast|BlindState|BoundState|TypeMedia|None):
-            Non signature based authenticator typically an event reference or may
+            Non signature based authenticator typically an event reference
             Only v2 supports BlindState|BoundState|TypeMedia
             if bonds is not list convert to list.
+        tabs (list[list[NamedTuple]]|None): list of lists of TypedAttributeBlock
+            TAB namedtuple instances. A TAB's first field labeled 'tab' has a value
+            that provides a type for the rest of its fields. See Tabs for the
+            enabled values. A given list of tabs is an ordered set that can mix
+            instances of different tab classes. Each list creates a TAB group
+            using the group count code TypedStructs. Only supported in V2.
         nests (list[str|bytes|bytearray]|None): of nested msg substreams.
             Each element stream with message + attachments. Attachements
             must be enclosed in either AttachmentGroup or
@@ -1642,7 +1649,8 @@ def messagize(serder, *, sigers=None, tsgs=None, lsgs=None, wigers=None,
             False means do nothing
 
     Returns:
-        msg (bytearray): KERI event with attachments if any"""
+        msg (bytearray): KERI event with attachments if any
+    """
     if not (sigers or tsgs or lsgs or cigars or wigers or bonds):
         raise ValueError(f"Missing authenticator for msg={serder.pretty()}")
 
@@ -1721,8 +1729,8 @@ def messagize(serder, *, sigers=None, tsgs=None, lsgs=None, wigers=None,
 
 
         if bonds:
-            if isinstance(bonds, tuple):
-                bonds = [bonds]  # convert to list
+            if isNamedtuple(bonds):  # single namedtuple not a list of namedtuples
+                bonds = [bonds]  # put inside list
 
             clans = {}
             for bond in bonds: # collate seals from bonds into groups by clan
@@ -1869,14 +1877,14 @@ def messagize(serder, *, sigers=None, tsgs=None, lsgs=None, wigers=None,
 
 
         if bonds:
-            if isinstance(bonds, tuple):
-                bonds = [bonds]  # convert to list
+            if isNamedtuple(bonds):  # single namedtuple not a list of namedtuples
+                bonds = [bonds]  # put inside list
 
             clans = {}  # dict of structor lists keyed by clan
             for bond in bonds:  # collate structors made from bonds by clan group
-                if isinstance(bond[0], Matter):  # bond is Structor data
+                if isinstance(bond[0], Matter):  # bond is data (Matter instances) for Structor
                     structor = Structor(data=bond)
-                else: # bond is structor crew (serialized)
+                else: # bond is crew (serialized qb64 or custom init) for Structor
                     structor = Structor(crew=bond)
 
                 if (structor.clan not in AClanDom):
@@ -1889,6 +1897,43 @@ def messagize(serder, *, sigers=None, tsgs=None, lsgs=None, wigers=None,
 
             for structors in clans.values():
                 aims.extend(Structor.enclose(structors))
+
+
+        if tabs:
+            groups = []
+            for tab in tabs:
+                if isNamedtuple(tab):  # tabs is a list not a list of lists
+                    if not groups:  # first one assume single group list of groups
+                        group = list(tabs)  # copy into a single group
+                        groups.append(group)  # list of lists with one list group
+                        break  # already consumed all tabs
+
+                    raise ValueError(f"Invalid tabs not a list of namedtuples or"
+                                     f" a list of lists of namedtuples")
+
+                if not isinstance(tab, NonStringIterable):  # each tab is a list
+                    raise ValueError(f"Invalid tabs not a list of lists of"
+                                     f" namedtuples")
+                groups.append(tab)
+
+            for group in groups:
+                structors = []
+                for member in group:
+                    if not isNamedtuple(member):
+                        raise ValueError(f"Invalid tabs, not a list of lists of"
+                                         f" namedtuples")
+                    if isinstance(member[0], Matter):  # member is data (Matter instances) for Structor
+                        structor = Structor(data=member)
+                    else: # member is crew (serialized qb64 or custom init) for Structor
+                        structor = Structor(crew=member)
+
+                    if (structor.clan not in TClanDom):
+                        raise ValueError(f"Unsupported tab {structor.clan}"
+                                         f" for version={gvrsn} msg={serder.pretty()}")
+                    structors.append(structor)
+
+                aims.extend(Structor.enclose(structors))
+
 
         if nests:
             for nest in nests:  # list of msg substreams
@@ -2477,6 +2522,25 @@ class Kever:
                                       "delegated pre = {} with evt = {}."
                                       "".format(serder.pre, ked))
 
+            # Parse and check the new next key digests and next threshold before
+            # anything is logged. Checked only after .logEvent, by the reads below
+            # or by .state() when key state is pinned, a bad n or nt would be
+            # accepted as first seen and then raise, leaving the prior next
+            # digests (now exposed as current keys) in force.
+            try:
+                ndigers = serder.ndigers
+                ntholder = serder.ntholder
+            except KeriError as ex:
+                raise ValidationError(f"Invalid next key digests or next "
+                                      f"threshold for evt = {ked}.") from ex
+            if ndigers is None or ntholder is None:
+                raise ValidationError(f"Missing next key digests or next "
+                                      f"threshold for evt = {ked}.")
+            if ntholder.size > len(ndigers):
+                raise ValidationError(f"Invalid next threshold = "
+                                      f"{ntholder.sith} for next key digests = "
+                                      f"{serder.ndigs} for evt = {ked}.")
+
             tholder, toader, wits, cuts, adds = self.rotate(serder)
 
             # Validates signers, delegation if any, and witnessing when applicable
@@ -2511,8 +2575,8 @@ class Kever:
             self.ilk = ilk
             self.tholder = tholder
             self.verfers = serder.verfers
-            self.ndigers = serder.ndigers
-            self.ntholder = serder.ntholder
+            self.ndigers = ndigers
+            self.ntholder = ntholder
 
             self.toader = toader
             self.wits = wits
@@ -4074,6 +4138,78 @@ class Kever:
         return None
 
 
+def delegationRefusal(kevers, db, pre, delpre):
+    """Return a decided delegation refusal, success, or missing evidence.
+
+    The empty string means every hop from ``pre`` reaches ``delpre`` through an
+    anchored delegated inception. A non-empty string explains a permanent
+    refusal. ``None`` means that a required KEL, inception event, or anchor is
+    not available yet.
+
+    Do not infer approval from ``kever.delpre`` alone: ``di`` records the
+    delegate's claim, and locally owned, membered, or witnessed processing may
+    accept it before a delegator anchor exists. Each hop therefore rechecks DND
+    and requires an accepted SealEvent from the delegator.
+
+    The normal KEL validation lookup uses the verified source-seal couple in
+    ``.aess``. If that cache cannot recover an older approval after its sequence
+    number was superseded, the historical KEL fallback searches accepted
+    first-seen events. This preserves accepted delegation across superseding
+    without trusting an event absent from ``.fons``.
+    """
+    seen = set()
+    while pre not in seen:
+        seen.add(pre)
+        if pre not in kevers:
+            return None
+
+        kever = kevers[pre]
+        parent = kever.delpre
+        if parent is None:
+            return f"{pre} is not delegated, and the chain ends there"
+        if parent not in kevers:
+            return None
+        if kevers[parent].doNotDelegate:
+            return f"delegator {parent} of {pre} carries DND"
+
+        inception = db.evts.get(keys=(pre, pre))
+        if inception is None:
+            return None
+
+        anchor = kever.fetchDelegatingEvent(delpre=parent,
+                                             serder=inception,
+                                             original=False,
+                                             eager=True)
+        if anchor is None:
+            expected = SealEvent(i=inception.pre,
+                                 s=inception.snh,
+                                 d=inception.said)
+            for candidate in db.getEvtPreIter(pre=parent):
+                if db.fons.get(keys=(parent, candidate.said)) is None:
+                    continue
+
+                for seal in candidate.seals or []:
+                    if tuple(seal) != SealEvent._fields:
+                        continue
+                    if SealEvent(**seal) == expected:
+                        anchor = candidate
+                        break
+
+                if anchor is not None:
+                    break
+        if anchor is None:
+            return None
+        if db.fons.get(keys=(anchor.pre, anchor.said)) is None:
+            return None
+
+        if parent == delpre:
+            return ""
+
+        pre = parent
+
+    return f"delegation chain from {pre} cycles"
+
+
 class Kevery:
     """
     Kevery (Key Event Message Processing Facility) processes an incoming
@@ -4157,6 +4293,8 @@ class Kevery:
             db = Baser(reopen=True)  # default name = "main"
         self.db = db
         self.rvy = rvy
+        self.queryHandler = None  # optional application qry callback
+        self.ephemeralRoutes = ()  # application qry/rpy routes with no KRAM storage
         self.exc = exc          # Exchanger instance for exn messages
         self.tvy = tvy          # Tevery instance for TEL query routes
         if kramer is None and enableKram:
@@ -4186,6 +4324,19 @@ class Kevery:
         Returns .db.prefixes"""
         return self.db.prefixes
 
+    def isDelegated(self, pre, delpre) -> bool | None:
+        """Return whether ``pre`` is an anchored descendant of ``delpre``.
+
+        ``None`` means that a required KEL or delegation anchor has not arrived.
+        ``False`` means the complete identifier ancestry reaches another root or
+        crosses an identifier configured with the Do Not Delegate trait, or the
+        ancestry contains a cycle.
+        """
+        refusal = delegationRefusal(self.kevers, self.db, pre, delpre)
+        if refusal is None:
+            return None
+        return not refusal
+
     def fetchWitnessState(self, pre, sn):
         """ Returns the list of witness for the identifier prefix at the sequence number
 
@@ -4194,6 +4345,10 @@ class Kevery:
         sequence number of each establishment event.  If sn represents an interaction event (ixn) it
         searches backwards for the last establishment event prior to sn and returns that witness state.
 
+        When sn is at or after the last establishment event of the current key state, and at or
+        before its latest event, that establishment event is where the walk back ends, so its
+        witness state is read directly without the walk.
+
         Parameters:
             pre (str): identifier prefix qb64
             sn (int): sequence number of the event for which witness state is desired
@@ -4201,6 +4356,9 @@ class Kevery:
         Returns:
             list:  list of Prefixer objects representing the witness state for the identifier prefix at
                 the sequence number"""
+        if (lastEst := self._fetchLastEstLoc(pre, sn)) is not None:
+            return self.db.wits.get(keys=(pre, lastEst.d))
+
         preb = pre.encode("utf-8")
         for digb in self.db.kels.getBackIter(keys=preb, on=sn):
             serder = self.db.evts.get(keys=(preb, digb))
@@ -4209,6 +4367,24 @@ class Kevery:
                 return wits
 
         return []
+
+
+    def _fetchLastEstLoc(self, pre, sn):
+        """Returns LastEstLoc of the last establishment event of the current key state of pre when
+        sn lies between it and the latest event of that key state, None otherwise. In that range
+        the backward walk would end at that establishment event, so callers may skip it. This
+        checks only the range; it does not check that an event is stored at sn.
+
+        Parameters:
+            pre (str): identifier prefix qb64
+            sn (int): sequence number of event in KEL of pre
+        """
+        if pre not in self.kevers:  # reads through to db
+            return None
+        kever = self.kevers[pre]
+        if kever.lastEst.s <= sn <= kever.sn:
+            return kever.lastEst
+        return None
 
 
     def processEvent(self, serder, sigers, *, wigers=None, delsner=None, delsger=None,
@@ -4239,7 +4415,30 @@ class Kevery:
                     if any, either percolated attached or in database.
             local (bool|None): True means local (protected) event source.
                 False means remote (unprotected).
-                None means use default .local ."""
+                None means use default .local
+
+        The parameters plus **kwa include an expansion of the exts instance of
+        MsgParseDom dataclass with fields
+            serder (Serder): message instance SerderKERI or SerderACDC
+            sigers (list[Siger]): ControllerIdxSigs
+            wigers (list[Siger]): WitnessIdxSigs
+            cigars (list[Cigar]): NonTransReceiptCouples cigar with verfer from (pre+sig)
+            tsgs   (list[TransSigs]):TransIdxSigGroups (prefixer, number, diger, [sigers])
+            lsgs   (list[TransLastSigs]): TransLastIdxSigGroups (prefixer,[sigers]) (was tsgs)
+            frcs   (list[FirstSeen]): FirstSeenReplayCouples (number, dater)
+            sscs   (list[SealSource]): SealSourceCouples (number, diger) sealing or sealed event
+            ssts   (list[SealEvent]): SealSourceTriples (prefixer, number, diger) sealing or sealed event
+            tdcs   (list[SealKind]): TypedDigestSealCouples SealKind (verser, noncer)
+            bsqs   (list[BlindState]): BlindedStateQuadruples BlindState (diger, noncer, noncer, labeler)
+            bsss   (list[BoundState]): BoundStateSextuples BoundState (diger, noncer, noncer, labeler, number, noncer)
+            tmqs   (list[TypeMedia]): TypedMediaQuadruples TypeMedia (diger, noncer, labeler, texter)
+            tabs   (list[list[NamedTuple]]): TypedAttributeBlocks TypeStructs (tagger+...)
+            essrs  (list[Texter]): ESSR encapsulations as Texters
+            ptds   (list[bytes]): PathedMaterialCouples (path, text) -> concat path+text
+            nests  (list[dict]): asdict(MsgParseDOM) instance dicts recursively nested
+            local  (bool): True means treat as local source controller context for processing
+                False means treat as remote controller context for processing
+        """
         local = local if local is not None else self.local
         local = True if local else False  # force boolean
 
@@ -4452,7 +4651,29 @@ class Kevery:
                 each converted group is tuple of (i,s,d) triple plus list of sigs
             local (bool|None): True means local (protected) event source.
                 False means remote (unprotected).
-                None means use default .local .
+                None means use default .local
+
+        The parameters plus **kwa include an expansion of the exts instance of
+        MsgParseDom dataclass with fields
+            serder (Serder): message instance SerderKERI or SerderACDC
+            sigers (list[Siger]): ControllerIdxSigs
+            wigers (list[Siger]): WitnessIdxSigs
+            cigars (list[Cigar]): NonTransReceiptCouples cigar with verfer from (pre+sig)
+            tsgs   (list[TransSigs]):TransIdxSigGroups (prefixer, number, diger, [sigers])
+            lsgs   (list[TransLastSigs]): TransLastIdxSigGroups (prefixer,[sigers]) (was tsgs)
+            frcs   (list[FirstSeen]): FirstSeenReplayCouples (number, dater)
+            sscs   (list[SealSource]): SealSourceCouples (number, diger) sealing or sealed event
+            ssts   (list[SealEvent]): SealSourceTriples (prefixer, number, diger) sealing or sealed event
+            tdcs   (list[SealKind]): TypedDigestSealCouples SealKind (verser, noncer)
+            bsqs   (list[BlindState]): BlindedStateQuadruples BlindState (diger, noncer, noncer, labeler)
+            bsss   (list[BoundState]): BoundStateSextuples BoundState (diger, noncer, noncer, labeler, number, noncer)
+            tmqs   (list[TypeMedia]): TypedMediaQuadruples TypeMedia (diger, noncer, labeler, texter)
+            tabs   (list[list[NamedTuple]]): TypedAttributeBlocks TypeStructs (tagger+...)
+            essrs  (list[Texter]): ESSR encapsulations as Texters
+            ptds   (list[bytes]): PathedMaterialCouples (path, text) -> concat path+text
+            nests  (list[dict]): asdict(MsgParseDOM) instance dicts recursively nested
+            local  (bool): True means treat as local source controller context for processing
+                False means treat as remote controller context for processing
 
         Receipt dict labels
             vs  # version string
@@ -4681,12 +4902,35 @@ class Kevery:
             3. Message-type-specific processing delegation
 
         Parameters:
-            kwa (dict | None): parser exts / attachment dict containing serder,
-                sigers, cigars, tsgs, lsgs, sscs, ssts, tdcs, wigers, trqs,
-                frcs, ptds, essrs, bsqs, bsss, tmqs, local, etc.; mutated in
-                place (KRAM normalization, rvy/exc/tvy pops, qry
-                source/sigers). Also accepts processor overrides injected by
-                parser: rvy (Revery), exc (Exchanger), tvy (Tevery)"""
+            kwa (dict | None): parser exts / attachment dict of exts (MsgParseDom)
+            as mutated in place (KRAM normalization, rvy/exc/tvy pops, qry,
+            source/sigers).
+
+            kwa include an expansion of the exts instance of
+            MsgParseDom dataclass with fields
+                serder (Serder): message instance SerderKERI or SerderACDC
+                sigers (list[Siger]): ControllerIdxSigs
+                wigers (list[Siger]): WitnessIdxSigs
+                cigars (list[Cigar]): NonTransReceiptCouples cigar with verfer from (pre+sig)
+                tsgs   (list[TransSigs]):TransIdxSigGroups (prefixer, number, diger, [sigers])
+                lsgs   (list[TransLastSigs]): TransLastIdxSigGroups (prefixer,[sigers]) (was tsgs)
+                frcs   (list[FirstSeen]): FirstSeenReplayCouples (number, dater)
+                sscs   (list[SealSource]): SealSourceCouples (number, diger) sealing or sealed event
+                ssts   (list[SealEvent]): SealSourceTriples (prefixer, number, diger) sealing or sealed event
+                tdcs   (list[SealKind]): TypedDigestSealCouples SealKind (verser, noncer)
+                bsqs   (list[BlindState]): BlindedStateQuadruples BlindState (diger, noncer, noncer, labeler)
+                bsss   (list[BoundState]): BoundStateSextuples BoundState (diger, noncer, noncer, labeler, number, noncer)
+                tmqs   (list[TypeMedia]): TypedMediaQuadruples TypeMedia (diger, noncer, labeler, texter)
+                tabs   (list[list[NamedTuple]]): TypedAttributeBlocks TypeStructs (tagger+...)
+                essrs  (list[Texter]): ESSR encapsulations as Texters
+                ptds   (list[bytes]): PathedMaterialCouples (path, text) -> concat path+text
+                nests  (list[dict]): asdict(MsgParseDOM) instance dicts recursively nested
+                local  (bool): True means treat as local source controller context for processing
+                    False means treat as remote controller context for processing
+
+            Also accepts processor overrides injected by
+            parser: rvy (Revery), exc (Exchanger), tvy (Tevery)
+        """
         if kwa is None:
             kwa = {}
         serder = kwa.pop('serder', None)
@@ -4724,12 +4968,18 @@ class Kevery:
                 )
                 return  # drop silently
 
+        ephemeral = ilk in (Ilks.qry, Ilks.rpy) and serder.route in self.ephemeralRoutes
+
         # Step 2: KRAM
         if self.kramer:
             self.kramer.reconcileConfig()
-            result = self.kramer.intake(serder, kwa)
+            result = (self.kramer.intake(serder, kwa, persist=False) if ephemeral
+                      else self.kramer.intake(serder, kwa))
             if result is None:
                 return  # message dropped or pending in KRAM
+
+        if ephemeral:
+            kwa['cues'] = self.cues
 
         # Step 3: Dispatch to message-specific processing
         match ilk:
@@ -4743,7 +4993,8 @@ class Kevery:
                 elif kwa['sigers'] and not kwa.get('source'):
                     kwa['source'] = Prefixer(qb64=serder.pre)
 
-                if not (kwa.get('source') or kwa.get('cigars', [])):
+                if not (kwa.get('source') or kwa.get('cigars') or
+                        (ephemeral and kwa.get('tsgs'))):
                     raise ValidationError(
                         f"Missing attached requester source for query"
                         f" msg = {serder.pretty()}.")
@@ -4757,6 +5008,8 @@ class Kevery:
                             f"No tevery to process so dropped msg"
                             f"={serder.pretty()}")
                     tvy.processQuery(serder, **kwa)
+                elif self.queryHandler is not None:
+                    self.queryHandler(serder=serder, route=route, **kwa)
                 else:
                     raise ValidationError(
                         f"Invalid resource type {route}"
@@ -4775,7 +5028,7 @@ class Kevery:
                         f"= {serder.pretty()}.")
                 rvy.processReply(serder=serder, **kwa)
 
-            case Ilks.exn:
+            case Ilks.exn | Ilks.xip:
                 cigars = kwa.get('cigars', [])
                 tsgs = kwa.get('tsgs', [])
                 sscs = kwa.get('sscs', [])
@@ -4790,9 +5043,6 @@ class Kevery:
                         f"dropped msg={serder.pretty()}.")
                 exc.processEvent(serder=serder, **kwa)
 
-            case Ilks.xip:
-                self.processXip(serder, kwa)
-
             case Ilks.pro:
                 self.processPro(serder, kwa)
 
@@ -4803,10 +5053,6 @@ class Kevery:
                 raise ValidationError(
                     f"Unexpected non-event message type {ilk} "
                     f"for msg={serder.pretty()}")
-
-    def processXip(self, serder, kwa):
-        """Stub: KERI v2 exchange transaction; no processing yet."""
-        pass
 
     def processPro(self, serder, kwa):
         """Stub: exchange proposal message; no processing yet."""
@@ -5784,6 +6030,15 @@ class Kevery:
         Parameters:
             pre: qb64 of identifier prefix for KEL
             sn: int sequence number of event in KEL of pre"""
+        if (lastEst := self._fetchLastEstLoc(pre, sn)) is not None:  # no need to walk back
+            # same first step as the walk: no event at sn means None
+            if not (dig := self.db.kels.getLast(keys=pre, on=sn)):
+                return None
+            if not (serder := self.db.evts.get(keys=(pre, dig))):
+                return None
+            if dig == lastEst.d:  # sn is the establishment event itself
+                return serder
+            return self.db.evts.get(keys=(pre, lastEst.d))
 
         found = False
         while not found:
@@ -6584,7 +6839,7 @@ class Kevery:
                 # valid event escrow.
                 self.db.pwes.rem(keys=pre, on=sn, val=edig)  # removes one escrow at key val
                 self.db.udes.rem(keys=dgkey)  # remove escrow if any
-                logger.info("Kevery: PWE unescrow succeeded in valid event: key = %s \tdigest = %s",
+                logger.info("Kevery: PWE unescrow succeeded in valid event: key = (%s, %s) \tdigest = %s",
                            pre, sn, edig.decode())
                 logger.debug("Event=\n%s\n", eserder.pretty())
 
