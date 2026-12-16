@@ -6,7 +6,6 @@ keri.peer.httping module
 import datetime
 import ipaddress
 import json
-import re
 import socket
 from dataclasses import dataclass
 from urllib import parse
@@ -117,38 +116,48 @@ def checkUrl(url, *, blockPrivate=None):
     return purl
 
 
-#: One component of a numeric IPv4 address as inet_aton reads it: hex with a 0x
-#: prefix, octal with a leading 0, or decimal.
-_LEGACY_IPV4_PART = re.compile(r"0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*")
+_Digits = {8: set("01234567"), 10: set("0123456789"),
+           16: set("0123456789abcdefABCDEF")}
 
 
 def _legacyIPv4(host):
-    """Parse the numeric IPv4 spellings inet_aton accepts and ipaddress does not.
+    """Return the IPv4Address an inet_aton-style host spells, or None.
 
-    inet_aton, and so glibc's resolver, reads "2852039166", "0xA9FEA9FE" and
-    "0251.0376.0251.0376" as 169.254.169.254: one to four parts, each hex, octal
-    or decimal, the last filling the bytes the others leave. Windows' and macOS's
-    resolvers do not, so a policy that relied on getaddrinfo to decode them saw an
-    unresolvable name there and let it through. Decoding them here makes the
-    verdict the same on every OS.
+    inet_aton accepts one to four dot-separated parts, each decimal, 0x-prefixed
+    hex or 0-prefixed octal, with the last part filling the remaining bytes:
+    2852039166, 0xA9FEA9FE and 0251.0376.0251.0376 all spell 169.254.169.254.
+    glibc's resolver expands these and Windows' does not, so without this the
+    address policy blocked them on Linux and passed them as unresolvable hostnames
+    on Windows. Parsing them here makes the verdict the same on every platform.
+
+    Parameters:
+        host (str): hostname that ipaddress.ip_address has already refused.
 
     Returns:
         ipaddress.IPv4Address | None: the address, or None if host is not one of
-            these spellings.
+            these forms.
     """
     parts = host.split(".")
-    if not 1 <= len(parts) <= 4 or not all(_LEGACY_IPV4_PART.fullmatch(p) for p in parts):
+    if not 1 <= len(parts) <= 4:
         return None
-    values = [int(p, 16) if p[:2].lower() == "0x" else int(p, 8) if len(p) > 1 and p[0] == "0"
-              else int(p) for p in parts]
-    head, last = values[:-1], values[-1]
-    room = 8 * (4 - len(head))  # bits left for the last part
-    if any(v > 0xFF for v in head) or last >= 1 << room:
+    values = []
+    for part in parts:
+        if part[:2] in ("0x", "0X"):
+            digits, base = part[2:], 16
+        elif len(part) > 1 and part[0] == "0":
+            digits, base = part[1:], 8
+        else:
+            digits, base = part, 10
+        if not digits or not set(digits) <= _Digits[base]:  # int() would take "_", "+"
+            return None
+        values.append(int(digits, base))
+    last = values.pop()
+    if any(v > 0xFF for v in values) or last >= 1 << (8 * (4 - len(values))):
         return None
-    number = 0
-    for v in head:
-        number = number << 8 | v
-    return ipaddress.IPv4Address(number << room | last)
+    value = last
+    for i, v in enumerate(values):
+        value |= v << (8 * (3 - i))
+    return ipaddress.IPv4Address(value)
 
 
 def checkHost(host, port=None, *, blockPrivate=None, url=None):
@@ -183,7 +192,7 @@ def checkHost(host, port=None, *, blockPrivate=None, url=None):
     try:  # literal IP address?
         ip = ipaddress.ip_address(host)
     except ValueError:
-        ip = _legacyIPv4(host)
+        ip = _legacyIPv4(host)  # or one spelled in inet_aton's other forms
 
     if ip is not None:
         if _addressBlocked(ip, blockPrivate):
