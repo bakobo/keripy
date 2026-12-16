@@ -36,6 +36,32 @@ PRIVATE_URLS = [
 ]
 
 
+@pytest.mark.parametrize("host", ["2852039166", "0xA9FEA9FE", "0251.0376.0251.0376",
+                                  "169.254.43518"])
+def test_inet_aton_forms_blocked_without_the_resolver(host, monkeypatch):
+    """Windows' resolver does not expand these forms, so the policy must not need it.
+
+    Before keri.app.httping._legacyIPv4 these passed on Windows as unresolvable
+    hostnames while glibc's getaddrinfo expanded them and they were blocked on Linux.
+    """
+    def refuse(*args, **kwargs):
+        raise OSError("resolver refuses every name, as Windows' does for these forms")
+
+    monkeypatch.setattr(httping.socket, "getaddrinfo", refuse)
+    with pytest.raises(ValidationError):
+        httping.checkHost(host)
+    with pytest.raises(ValidationError):
+        httping.checkUrl(f"http://{host}/")
+
+
+def test_inet_aton_forms_outside_the_grammar_are_hostnames():
+    for host in ["08.1.1.1", "1_0", "+1", "0x", "256.1", "1.16777216", "1.2.3.4.5",
+                 "example.com"]:
+        assert httping._legacyIPv4(host) is None, host
+    assert str(httping._legacyIPv4("127.1")) == "127.0.0.1"
+    assert str(httping._legacyIPv4("012")) == "0.0.0.10"
+
+
 @pytest.mark.parametrize("url", METADATA_FORMS)
 def test_metadata_blocked_regardless_of_private_flag(url):
     # blocked with the default (private allowed)
